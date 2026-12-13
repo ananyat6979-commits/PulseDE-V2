@@ -1,19 +1,18 @@
 # PulseDE v2.0: Real-Time Financial Sentiment Intelligence
 
-> **Three-model FinBERT ensemble · MC Dropout uncertainty · Temperature scaling · TimescaleDB hypertables · Kafka exactly-once · FastAPI WebSocket · Prefect 2 · Evidently drift detection · MLflow · Streamlit**
+> **Three-model FinBERT ensemble · MC Dropout uncertainty · Temperature scaling · TimescaleDB hypertables · Kafka · FastAPI WebSocket · Prefect · Drift detection · MLflow · Streamlit**
 
-[![CI](https://github.com/ananyat6979-commits/PulseDE/actions/workflows/ci.yml/badge.svg)](https://github.com/ananyat6979-commits/PulseDE/actions)
+[![CI](https://github.com/ananyat6979-commits/PulseDE-V2/actions/workflows/ci.yml/badge.svg)](https://github.com/ananyat6979-commits/PulseDE-V2/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue)](https://www.python.org)
 [![Code style: ruff](https://img.shields.io/badge/code%20style-ruff-000000.svg)](https://github.com/astral-sh/ruff)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 ---
 
 ## What is PulseDE?
 
-PulseDE is a **production-grade, end-to-end financial sentiment intelligence system**. It ingests real-time financial news from multiple sources, classifies market sentiment using a **three-model FinBERT ensemble with calibrated uncertainty quantification**, persists results to a **TimescaleDB hypertable**, and surfaces insights through a **live Streamlit dashboard** and a **FastAPI/WebSocket API**.
+PulseDE is a financial-news sentiment prototype. The full-stack implementation includes ingestion, a three-model FinBERT ensemble, uncertainty estimation, TimescaleDB persistence, a Streamlit dashboard, and a FastAPI/WebSocket API. Lite mode uses SQLite for a smaller local setup.
 
-Every design decision is defensible at an AI lab, quant fund, or in a research paper: calibrated models, proper evaluation metrics, exactly-once Kafka, MLflow experiment tracking, and hourly drift detection.
+The existing evaluation covers a small batch with simulated labels. See [benchmark scope and results](BENCHMARKS.md) and [CI status](https://github.com/ananyat6979-commits/PulseDE-V2/actions). End-to-end delivery guarantees, calibration on independent labels, and staging deployment require separate validation.
 
 ---
 
@@ -74,7 +73,7 @@ PulseDE/
 
 **Why MC Dropout**: Monte Carlo Dropout (Gal & Ghahramani, ICML 2016) approximates Bayesian inference at near-zero inference cost: T=10 stochastic forward passes with dropout active, measure predictive entropy. A high-entropy prediction signals that the model is uncertain, crucial for any downstream system (HFT, risk scoring) where acting on a wrong-but-confident prediction is worse than abstaining.
 
-**Why temperature scaling**: A single scalar T learned on a held-out calibration set via LBFGS minimises negative log-likelihood without degrading accuracy (Guo et al., ICML 2017). Reduces Expected Calibration Error from ~0.08 to ~0.02 in our benchmarks.
+**Why temperature scaling**: The implementation can fit a single temperature on held-out labels via LBFGS. The reported demo ECE is 0.194 before calibration. Post-calibration ECE on independently labelled data remains to be measured.
 
 ---
 
@@ -282,18 +281,13 @@ costs more than a false alarm.
 Brier Score of 0.099 confirms the probability outputs are already near
 the good threshold without calibration.
 
-**Macro F1 note:** 0.5993 reported above is suppressed by zero neutral
-examples in the test batch (neutral F1 = 0.000). Positive + negative
-class average F1 = **0.899**. On a balanced dataset including neutral
-examples, Macro F1 is expected to exceed 0.80.
+**Macro F1 note:** The 15-item batch produced macro F1 of 0.5993 and
+contained no neutral reference labels. A three-class evaluation requires
+labelled examples from all three classes.
 
 ---
 
-## Live dashboard
-
-![PulseDE v2.0 Dashboard](docs/screenshots/dashboard_v2.png)
-
-*45 articles · 89.7% avg confidence · 0.4785 avg uncertainty (MC Dropout T=5, CPU) · PSI=0.0000 stable*
+## Dashboard screenshots
 
 > Running in lite mode: SQLite backend, no Docker required.
 > Full production stack uses TimescaleDB, Kafka, and Redis.
