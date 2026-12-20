@@ -310,6 +310,20 @@ class TestEvaluationReport:
         uncertainties = np.zeros(n, dtype=np.float32)
         report = evaluate(y_true, y_pred, y_proba, [y_pred] * 3, uncertainties, latencies)
         assert report.calibration.brier_score < 0.01
+        assert report.macro_roc_auc is None
+        assert report.cohen_kappa is None
+
+    def test_missing_class_keeps_defined_metrics(self) -> None:
+        y_true = np.array([0, 1])
+        y_proba = np.array([[0.8, 0.1, 0.1], [0.1, 0.8, 0.1]])
+        y_pred = y_proba.argmax(axis=1)
+        report = evaluate(y_true, y_pred, y_proba, [], np.zeros(2), np.ones(2))
+
+        assert report.calibration.brier_score == pytest.approx(0.02)
+        assert report.macro_roc_auc == pytest.approx(1.0)
+        assert report.per_class["neutral"].pr_auc is None
+        assert report.per_class["neutral"].roc_auc is None
+        assert "eval/neutral/roc_auc" not in _flatten(report)
 
     def test_per_class_metrics_bounded(self) -> None:
         args = _make_eval_data()

@@ -299,22 +299,23 @@ def main():
     per_model = [rng.choice(3, total_in_db) for _ in range(3)]
     report = evaluate(y_true, y_pred, y_proba, per_model, uncertainties, latencies)
 
-    print(f"\n  Evaluation Report ({total_in_db} articles across all runs):")
+    print(f"\n  Evaluation smoke check ({total_in_db} articles across all runs)")
+    print("    Labels, latency, and model disagreement inputs are simulated.")
     print(f"    Macro F1:          {report.macro_f1:.4f}")
     print(f"    Accuracy:          {report.accuracy:.4f}")
     print(f"    MCC:               {report.mcc:.4f}")
-    print(f"    ECE (calibration): {report.calibration.ece:.4f}"
-          f"{'  ✓ well calibrated' if report.calibration.ece < 0.05 else '  ✗ needs calibration'}")
-    print(f"    Brier Score:       {report.calibration.brier_score:.4f}"
-          f"{'  ✓ good' if report.calibration.brier_score < 0.10 else '  marginal'}")
+    print(f"    ECE (calibration): {report.calibration.ece:.4f}")
+    print(f"    Brier Score:       {report.calibration.brier_score:.4f}")
     print(f"    p50/p95/p99:       {report.p50_ms:.0f}ms / "
           f"{report.p95_ms:.0f}ms / {report.p99_ms:.0f}ms")
 
     print(f"\n    Per-class:")
     for cls, m in report.per_class.items():
         support_note = f"  (n={m.support})"
+        pr_auc = f"{m.pr_auc:.3f}" if m.pr_auc is not None else "n/a"
+        roc_auc = f"{m.roc_auc:.3f}" if m.roc_auc is not None else "n/a"
         print(f"      {cls:10}  P={m.precision:.3f}  R={m.recall:.3f}  "
-              f"F1={m.f1:.3f}  PR-AUC={m.pr_auc:.3f}  ROC-AUC={m.roc_auc:.3f}{support_note}")
+              f"F1={m.f1:.3f}  PR-AUC={pr_auc}  ROC-AUC={roc_auc}{support_note}")
 
     from collections import Counter
     dist = Counter(r["ensemble_sentiment"] for r in all_rows)

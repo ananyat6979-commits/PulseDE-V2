@@ -22,13 +22,12 @@ import json
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-import mlflow
 import numpy as np
 from sklearn.calibration import calibration_curve
 from sklearn.metrics import (
     average_precision_score,
-    brier_score_loss,
     cohen_kappa_score,
     confusion_matrix,
     f1_score,
@@ -47,8 +46,8 @@ class PerClassMetrics:
     precision: float
     recall: float
     f1: float
-    pr_auc: float
-    roc_auc: float
+    pr_auc: float | None
+    roc_auc: float | None
     support: int
 
 
@@ -64,9 +63,9 @@ class EvaluationReport:
     macro_f1: float
     micro_f1: float
     weighted_f1: float
-    macro_roc_auc: float
+    macro_roc_auc: float | None
     mcc: float
-    cohen_kappa: float
+    cohen_kappa: float | None
     accuracy: float
     per_class: dict[str, PerClassMetrics]
     calibration: CalibrationMetrics
@@ -93,6 +92,9 @@ def evaluate(
 ) -> EvaluationReport:
     """Compute full evaluation report.
 
+    Macro ROC-AUC averages the classes with both positive and negative examples.
+    Undefined scores are represented as None in the report.
+
     Args:
         y_true:           (N,) ground-truth class indices 0=pos 1=neg 2=neu
         y_pred:           (N,) ensemble hard predictions
@@ -109,27 +111,33 @@ def evaluate(
     micro_f1 = float(f1_score(y_true, y_pred, average="micro", zero_division=0))
     weighted_f1 = float(f1_score(y_true, y_pred, average="weighted", zero_division=0))
     mcc = float(matthews_corrcoef(y_true, y_pred))
-    kappa = float(cohen_kappa_score(y_true, y_pred))
+    kappa = (
+        None if (y_true == y_true[0]).all() and (y_pred == y_true[0]).all()
+        else round(float(cohen_kappa_score(y_true, y_pred)), 6)
+    )
     accuracy = float((y_true == y_pred).mean())
-    macro_roc_auc = float(roc_auc_score(y_true, y_proba, multi_class="ovr", average="macro"))
 
+    targets = y_true[:, None] == np.arange(len(CLASS_NAMES))
     per_class: dict[str, PerClassMetrics] = {}
+    defined_roc_aucs: list[float] = []
     for i, cls_name in enumerate(CLASS_NAMES):
-        bt = (y_true == i).astype(int)
-        bp = (y_pred == i).astype(int)
+        bt = targets[:, i]
+        bp = y_pred == i
+        support = int(bt.sum())
+        roc_auc = float(roc_auc_score(bt, y_proba[:, i])) if 0 < support < n else None
+        if roc_auc is not None:
+            defined_roc_aucs.append(roc_auc)
         per_class[cls_name] = PerClassMetrics(
             precision=float(precision_score(bt, bp, zero_division=0)),
             recall=float(recall_score(bt, bp, zero_division=0)),
             f1=float(f1_score(bt, bp, zero_division=0)),
-            pr_auc=float(average_precision_score(bt, y_proba[:, i])),
-            roc_auc=float(roc_auc_score(bt, y_proba[:, i])),
-            support=int(bt.sum()),
+            pr_auc=float(average_precision_score(bt, y_proba[:, i])) if support else None,
+            roc_auc=roc_auc,
+            support=support,
         )
 
     ece = _ece(y_true, y_proba)
-    brier = float(
-        np.mean([brier_score_loss((y_true == i).astype(int), y_proba[:, i]) for i in range(3)])
-    )
+    brier = float(np.mean(np.square(y_proba - targets), dtype=np.float64))
     frac_pos, mean_pred = calibration_curve((y_true == 0).astype(int), y_proba[:, 0], n_bins=10)
     reliability = [
         {"mean_predicted_prob": float(mp), "fraction_positive": float(fp)}
@@ -146,9 +154,9 @@ def evaluate(
         macro_f1=round(macro_f1, 6),
         micro_f1=round(micro_f1, 6),
         weighted_f1=round(weighted_f1, 6),
-        macro_roc_auc=round(macro_roc_auc, 6),
+        macro_roc_auc=round(float(np.mean(defined_roc_aucs)), 6) if defined_roc_aucs else None,
         mcc=round(mcc, 6),
-        cohen_kappa=round(kappa, 6),
+        cohen_kappa=kappa,
         accuracy=round(accuracy, 6),
         per_class=per_class,
         calibration=CalibrationMetrics(
@@ -170,9 +178,11 @@ def evaluate(
 
 
 def log_to_mlflow(report: EvaluationReport, run_id: str | None = None) -> None:
-    with mlflow.start_run(run_id=run_id, nested=True):
+    import mlflow
+
+    with mlflow.start_run(run_id=run_id, nested=True), TemporaryDirectory() as tmp:
         mlflow.log_metrics(_flatten(report))
-        cm_path = Path("/tmp/confusion_matrix.json")
+        cm_path = Path(tmp) / "confusion_matrix.json"
         cm_path.write_text(
             json.dumps(
                 {
@@ -181,7 +191,8 @@ def log_to_mlflow(report: EvaluationReport, run_id: str | None = None) -> None:
                     "class_names": CLASS_NAMES,
                 },
                 indent=2,
-            )
+            ),
+            encoding="utf-8",
         )
         mlflow.log_artifact(str(cm_path), artifact_path="evaluation")
     logger.info("mlflow_eval_logged n=%d macro_f1=%.4f", report.n_samples, report.macro_f1)
@@ -189,15 +200,16 @@ def log_to_mlflow(report: EvaluationReport, run_id: str | None = None) -> None:
 
 def _ece(y_true: np.ndarray, y_proba: np.ndarray, n_bins: int = 15) -> float:
     confidences = y_proba.max(axis=1)
-    correct = (y_proba.argmax(axis=1) == y_true).astype(float)
-    bins = np.linspace(0, 1, n_bins + 1)
-    ece = 0.0
-    for lo, hi in zip(bins[:-1], bins[1:]):
-        mask = (confidences >= lo) & (confidences < hi)
-        if mask.sum() == 0:
-            continue
-        ece += (mask.sum() / len(y_true)) * abs(correct[mask].mean() - confidences[mask].mean())
-    return float(ece)
+    if not confidences.size:
+        return 0.0
+
+    correct = y_proba.argmax(axis=1) == y_true
+    # Search interior boundaries so 1.0 is included in the final bin.
+    boundaries = np.linspace(0, 1, n_bins + 1)[1:-1]
+    bin_ids = np.searchsorted(boundaries, confidences, side="right")
+    confidence_sums = np.bincount(bin_ids, weights=confidences, minlength=n_bins)
+    correct_counts = np.bincount(bin_ids, weights=correct, minlength=n_bins)
+    return float(np.abs(correct_counts - confidence_sums).sum() / confidences.size)
 
 
 def _pairwise_disagreement(per_model_preds: list[np.ndarray]) -> float:
@@ -212,9 +224,7 @@ def _flatten(report: EvaluationReport) -> dict[str, float]:
         "eval/macro_f1": report.macro_f1,
         "eval/micro_f1": report.micro_f1,
         "eval/weighted_f1": report.weighted_f1,
-        "eval/macro_roc_auc": report.macro_roc_auc,
         "eval/mcc": report.mcc,
-        "eval/cohen_kappa": report.cohen_kappa,
         "eval/accuracy": report.accuracy,
         "eval/ece": report.calibration.ece,
         "eval/brier_score": report.calibration.brier_score,
@@ -225,11 +235,17 @@ def _flatten(report: EvaluationReport) -> dict[str, float]:
         "eval/p99_ms": report.p99_ms,
         "eval/n_samples": float(report.n_samples),
     }
+    if report.macro_roc_auc is not None:
+        flat["eval/macro_roc_auc"] = report.macro_roc_auc
+    if report.cohen_kappa is not None:
+        flat["eval/cohen_kappa"] = report.cohen_kappa
     for cls, m in report.per_class.items():
         flat[f"eval/{cls}/precision"] = m.precision
         flat[f"eval/{cls}/recall"] = m.recall
         flat[f"eval/{cls}/f1"] = m.f1
-        flat[f"eval/{cls}/pr_auc"] = m.pr_auc
-        flat[f"eval/{cls}/roc_auc"] = m.roc_auc
+        if m.pr_auc is not None:
+            flat[f"eval/{cls}/pr_auc"] = m.pr_auc
+        if m.roc_auc is not None:
+            flat[f"eval/{cls}/roc_auc"] = m.roc_auc
         flat[f"eval/{cls}/support"] = float(m.support)
     return flat
