@@ -12,7 +12,7 @@
 
 PulseDE is a financial-news sentiment prototype. The full-stack implementation includes ingestion, a three-model FinBERT ensemble, uncertainty estimation, TimescaleDB persistence, a Streamlit dashboard, and a FastAPI/WebSocket API. Lite mode uses SQLite for a smaller local setup.
 
-The existing evaluation covers a small batch with simulated labels. See [benchmark scope and results](BENCHMARKS.md) and [CI status](https://github.com/ananyat6979-commits/PulseDE-V2/actions). End-to-end delivery guarantees, calibration on independent labels, and staging deployment require separate validation.
+The existing evaluation covers a small batch with simulated labels. See [benchmark scope and results](BENCHMARKS.md) and [CI status](https://github.com/ananyat6979-commits/PulseDE-V2/actions). End-to-end delivery guarantees and calibration on independent labels require separate validation.
 
 ---
 
@@ -20,7 +20,7 @@ The existing evaluation covers a small batch with simulated labels. See [benchma
 
 ```
 PulseDE/
-├── .github/workflows/ci.yml          # Lint → type → test → security → Docker → staging
+├── .github/workflows/ci.yml          # Lint → type → test → security → Docker
 ├── config/
 │   └── settings.py                   # Pydantic v2 Settings (all validated, all typed)
 ├── infra/
