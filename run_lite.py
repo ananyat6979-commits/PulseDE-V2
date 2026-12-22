@@ -160,6 +160,10 @@ DEMO_HEADLINES = [
 ]
 
 
+def probabilities(rows):
+    return np.array([[r["positive_prob"], r["negative_prob"], r["neutral_prob"]] for r in rows])
+
+
 def main():
     # Unique ID per run — ensures demo articles accumulate across runs
     run_id = str(uuid.uuid4())[:8]
@@ -318,15 +322,12 @@ def main():
         detector.set_reference(
             [r["ensemble_confidence"] for r in reference],
             [r["ensemble_sentiment"]  for r in reference],
+            probabilities(reference),
         )
-        cur_proba = np.array([
-            [r["positive_prob"], r["negative_prob"], r["neutral_prob"]]
-            for r in current
-        ])
         drift = detector.check(
             [r["ensemble_confidence"] for r in current],
             [r["ensemble_sentiment"]  for r in current],
-            cur_proba,
+            probabilities(current),
         )
         print(f"\n    Drift detection (reference={len(reference)}, current={len(current)}):")
         print(f"      PSI:           {drift.psi_confidence:.4f}"

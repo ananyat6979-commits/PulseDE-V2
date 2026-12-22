@@ -166,6 +166,10 @@ class TestTickerExtraction:
         fv = extractor.extract("NVDA up as NVDA reports record NVDA revenue")
         assert fv.tickers.count("NVDA") == 1
 
+    def test_acronyms_are_not_tickers(self, extractor: FinancialFeatureExtractor) -> None:
+        fv = extractor.extract("NATO and FOMC watch UK CPI as $SHOP and AAPL rise", "")
+        assert fv.tickers == ["SHOP", "AAPL"]
+
     def test_empty_no_tickers(self, extractor: FinancialFeatureExtractor) -> None:
         fv = extractor.extract("")
         assert fv.tickers == []

@@ -73,7 +73,7 @@ _FLS_REGEX = re.compile(
     re.IGNORECASE,
 )
 
-_TICKER_RE = re.compile(r"\b([A-Z]{1,5})\b")
+_TICKER_RE = re.compile(r"(\$?)\b([A-Z]{1,5})\b")
 
 _TICKER_TO_SECTOR: dict[str, str] = {
     "AAPL": "Technology",
@@ -108,49 +108,6 @@ _TICKER_TO_SECTOR: dict[str, str] = {
     "BTC": "Crypto",
     "ETH": "Crypto",
 }
-
-_TICKER_BLOCKLIST = frozenset(
-    [
-        "I",
-        "A",
-        "AT",
-        "BE",
-        "BY",
-        "FOR",
-        "IT",
-        "IN",
-        "IS",
-        "OR",
-        "ON",
-        "OF",
-        "TO",
-        "US",
-        "ARE",
-        "CEO",
-        "CFO",
-        "IPO",
-        "ETF",
-        "GDP",
-        "FED",
-        "SEC",
-        "FTC",
-        "FDA",
-        "AI",
-        "ML",
-        "CAGR",
-        "YOY",
-        "QOQ",
-        "EPS",
-        "PE",
-        "EV",
-        "EBIT",
-        "EBITDA",
-        "Q1",
-        "Q2",
-        "Q3",
-        "Q4",
-    ]
-)
 
 _HIGH_IMPACT_KEYWORDS = [
     "crash",
@@ -268,9 +225,15 @@ class FinancialFeatureExtractor:
             return []
 
     def _extract_tickers(self, text: str) -> list[str]:
-        candidates = _TICKER_RE.findall(text)
+        """Symbols written as $XYZ, and bare symbols from the known list.
+
+        Any other word in capitals is as likely to be NATO, CPI or CEO as a ticker."""
         return list(
-            dict.fromkeys(t for t in candidates if t not in _TICKER_BLOCKLIST and len(t) >= 2)
+            dict.fromkeys(
+                word
+                for dollar, word in _TICKER_RE.findall(text)
+                if dollar or word in _TICKER_TO_SECTOR
+            )
         )
 
     def _extract_sectors(self, tickers: list[str]) -> list[str]:

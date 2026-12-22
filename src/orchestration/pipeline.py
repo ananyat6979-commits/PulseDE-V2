@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 from datetime import timedelta
+from typing import Any
 
 import mlflow
 import numpy as np
@@ -56,6 +57,10 @@ def fetch_and_publish_task() -> int:
     return len(delivered)
 
 
+def _probabilities(rows: list[dict[str, Any]]) -> np.ndarray:
+    return np.array([[r["positive_prob"], r["negative_prob"], r["neutral_prob"]] for r in rows])
+
+
 @task(
     name="check-model-drift",
     retries=2,
@@ -75,6 +80,7 @@ def check_drift_task(lookback_hours: int = 1, reference_hours: int = 24) -> dict
     detector.set_reference(
         [r["ensemble_confidence"] for r in reference],
         [r["ensemble_sentiment"] for r in reference],
+        _probabilities(reference),
     )
 
     current = db.query_recent(hours=lookback_hours, limit=500)
@@ -82,13 +88,10 @@ def check_drift_task(lookback_hours: int = 1, reference_hours: int = 24) -> dict
         log.info("Insufficient current data — skipping")
         return {}
 
-    cur_proba = np.array(
-        [[r["positive_prob"], r["negative_prob"], r["neutral_prob"]] for r in current]
-    )
     report = detector.check(
         [r["ensemble_confidence"] for r in current],
         [r["ensemble_sentiment"] for r in current],
-        cur_proba,
+        _probabilities(current),
     )
 
     try:
