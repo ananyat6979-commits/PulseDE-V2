@@ -1,8 +1,7 @@
-"""Kafka producer — exactly-once delivery, snappy compression, DLQ on failure.
+"""Kafka producer with snappy compression that reports what the broker confirmed.
 
-Design: acks=all + enable.idempotence prevents duplicates within the broker.
-        Tenacity handles transient errors with exponential backoff.
-        Dead-letter queue receives messages that exhaust all retries.
+Design: acks=all + enable.idempotence prevents duplicates from the client's own retries. An article
+        can still be sent twice if marking it as seen fails, so storage removes duplicates.
 """
 
 from __future__ import annotations
@@ -13,7 +12,6 @@ from typing import Any
 
 from confluent_kafka import KafkaError, KafkaException, Producer
 from prometheus_client import Counter, Histogram
-from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from config.settings import settings
 from src.ingestion.schema import RawArticle
@@ -49,60 +47,51 @@ class ArticleProducer:
         }
         self._producer = Producer(conf)
         self._topic = settings.kafka.news_topic
-        self._dlq = settings.kafka.dead_letter_topic
 
-    def publish_batch(self, articles: list[RawArticle]) -> None:
+    def publish_batch(self, articles: list[RawArticle]) -> list[RawArticle]:
+        """Send the articles and return those the broker confirmed.
+
+        The caller marks only these as seen, so anything else is fetched and sent again later."""
+        delivered: list[RawArticle] = []
         for article in articles:
-            self._publish_one(article)
-        self._producer.flush(timeout=30)
-        logger.info("batch_published count=%d topic=%s", len(articles), self._topic)
+            self._publish_one(article, delivered)
+        waiting = self._producer.flush(timeout=30)
+        logger.info(
+            "batch_published delivered=%d of %d waiting=%d topic=%s",
+            len(delivered),
+            len(articles),
+            waiting,
+            self._topic,
+        )
+        return delivered
 
-    @retry(
-        retry=retry_if_exception_type(KafkaException),
-        wait=wait_exponential(multiplier=1, min=1, max=16),
-        stop=stop_after_attempt(5),
-        reraise=False,
-    )
-    def _publish_one(self, article: RawArticle) -> None:
+    def _publish_one(self, article: RawArticle, delivered: list[RawArticle]) -> None:
+        def on_delivery(err: KafkaError | None, _msg: Any) -> None:
+            if err:
+                logger.error("delivery_failed err=%s hash=%s", err, article.content_hash)
+                PRODUCE_TOTAL.labels(topic=self._topic, status="error").inc()
+            else:
+                delivered.append(article)
+                PRODUCE_TOTAL.labels(topic=self._topic, status="delivered").inc()
+
         payload = json.dumps(article.to_dict()).encode()
         with PRODUCE_LATENCY.labels(topic=self._topic).time():
-            try:
-                self._producer.produce(
-                    topic=self._topic,
-                    key=article.content_hash.encode(),
-                    value=payload,
-                    on_delivery=self._delivery_callback,
-                )
-                self._producer.poll(0)
-                PRODUCE_TOTAL.labels(topic=self._topic, status="enqueued").inc()
-            except KafkaException as exc:
-                logger.error("produce_error err=%s headline=%.80s", exc, article.headline)
-                PRODUCE_TOTAL.labels(topic=self._topic, status="error").inc()
-                self._send_to_dlq(article, str(exc))
-                raise
-
-    def _send_to_dlq(self, article: RawArticle, error: str) -> None:
-        try:
-            payload = json.dumps({**article.to_dict(), "_dlq_reason": error}).encode()
-            self._producer.produce(
-                topic=self._dlq,
-                key=article.content_hash.encode(),
-                value=payload,
-            )
-        except KafkaException:
-            logger.critical("dlq_produce_failed hash=%s", article.content_hash)
-
-    @staticmethod
-    def _delivery_callback(err: KafkaError | None, msg: Any) -> None:
-        if err:
-            logger.warning("delivery_failed err=%s topic=%s", err, msg.topic())
-        else:
-            logger.debug(
-                "delivery_ok topic=%s partition=%d offset=%d",
-                msg.topic(),
-                msg.partition(),
-                msg.offset(),
-            )
+            for attempt in range(5):
+                try:
+                    self._producer.produce(
+                        topic=self._topic,
+                        key=article.content_hash.encode(),
+                        value=payload,
+                        on_delivery=on_delivery,
+                    )
+                    break
+                except BufferError:  # the local queue is full: let it drain, then try again
+                    self._producer.poll(2**attempt)
+                except KafkaException as exc:
+                    logger.error("produce_error err=%s hash=%s", exc, article.content_hash)
+                    PRODUCE_TOTAL.labels(topic=self._topic, status="error").inc()
+                    break
+            self._producer.poll(0)
 
     def close(self) -> None:
         self._producer.flush(timeout=30)

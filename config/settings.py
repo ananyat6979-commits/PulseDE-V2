@@ -8,8 +8,11 @@ from __future__ import annotations
 
 from typing import Literal
 
+from dotenv import load_dotenv
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+load_dotenv()  # the nested groups below read only real environment variables
 
 
 class KafkaSettings(BaseSettings):
@@ -66,6 +69,11 @@ class MLSettings(BaseSettings):
     secondary_model: str = "yiyanghkust/finbert-tone"
     tertiary_model: str = "mrm8488/distilroberta-finetuned-financial-news-sentiment-analysis"
     ner_model: str = "dslim/bert-base-NER"
+    # Pinned commits, so that a changed upstream repository cannot change what is loaded.
+    # Set the matching revision too when you replace a model.
+    primary_revision: str = "0bc2ac10dda6929bcb1f77ccc43c7ec5c424f031"
+    secondary_revision: str = "4921590d3c0c3832c0efea24c8381ce0bda7844b"
+    tertiary_revision: str = "ae0eab9ad336d7d548e0efe394b07c04bcaf6e91"
 
     device: Literal["cpu", "cuda", "mps"] = "cpu"
     batch_size: int = 16
@@ -103,6 +111,7 @@ class NewsAPISettings(BaseSettings):
         "https://feeds.bloomberg.com/markets/news.rss",
     ]
     fetch_interval_seconds: int = 300
+    newsapi_daily_requests: int = 100  # the free plan's limit, spread evenly over the day
     max_articles_per_fetch: int = 100
 
 
@@ -118,9 +127,10 @@ class MonitoringSettings(BaseSettings):
 class APISettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="API_")
 
-    host: str = "0.0.0.0"
+    # The API runs in a container, so it has to accept outside traffic
+    host: str = "0.0.0.0"  # nosec B104
     port: int = 8080
-    secret_key: SecretStr = Field(default=SecretStr("change-me-in-production"))
+    secret_key: SecretStr = Field(default=SecretStr(""))  # the API refuses to start without one
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 60
     rate_limit_per_minute: int = 60

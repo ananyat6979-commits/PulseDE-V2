@@ -12,7 +12,7 @@
 
 PulseDE is a financial-news sentiment prototype. The full-stack implementation includes ingestion, a three-model FinBERT ensemble, uncertainty estimation, TimescaleDB persistence, a Streamlit dashboard, and a FastAPI/WebSocket API. Lite mode uses SQLite for a smaller local setup.
 
-The existing evaluation covers a small batch with simulated labels. See [benchmark scope and results](BENCHMARKS.md) and [CI status](https://github.com/ananyat6979-commits/PulseDE-V2/actions). End-to-end delivery guarantees, calibration on independent labels, and staging deployment require separate validation.
+The existing evaluation covers a small batch with simulated labels. See [benchmark scope and results](BENCHMARKS.md) and [CI status](https://github.com/ananyat6979-commits/PulseDE-V2/actions). End-to-end delivery guarantees and calibration on independent labels require separate validation.
 
 ---
 
@@ -20,7 +20,7 @@ The existing evaluation covers a small batch with simulated labels. See [benchma
 
 ```
 PulseDE/
-├── .github/workflows/ci.yml          # Lint → type → test → security → Docker → staging
+├── .github/workflows/ci.yml          # Lint → type → test → security → Docker
 ├── config/
 │   └── settings.py                   # Pydantic v2 Settings (all validated, all typed)
 ├── infra/
@@ -73,7 +73,7 @@ PulseDE/
 
 **Why MC Dropout**: Monte Carlo Dropout (Gal & Ghahramani, ICML 2016) approximates Bayesian inference at near-zero inference cost: T=10 stochastic forward passes with dropout active, measure predictive entropy. A high-entropy prediction signals that the model is uncertain, crucial for any downstream system (HFT, risk scoring) where acting on a wrong-but-confident prediction is worse than abstaining.
 
-**Why temperature scaling**: The implementation can fit a single temperature on held-out labels via LBFGS. The reported demo ECE is 0.194 before calibration. Post-calibration ECE on independently labelled data remains to be measured.
+**Why temperature scaling**: The implementation can fit a single temperature on held-out labels via LBFGS. Calibration on independently labelled data remains to be measured.
 
 ---
 
@@ -103,10 +103,10 @@ PulseDE/
 ### 1. Clone and configure
 
 ```bash
-git clone https://github.com/ananyat6979-commits/PulseDE.git
-cd PulseDE
+git clone https://github.com/ananyat6979-commits/PulseDE-V2.git
+cd PulseDE-V2
 cp .env.example .env
-# Edit .env: set NEWS_API_KEY at minimum
+# Edit .env: set NEWS_API_KEY, and API_SECRET_KEY to the output of: openssl rand -hex 32
 ```
 
 ### 2. Start the full stack
@@ -135,7 +135,7 @@ prefect agent start -q default
 | Service | URL | Credentials |
 |---|---|---|
 | Streamlit dashboard | http://localhost:8501 | — |
-| FastAPI docs | http://localhost:8080/docs | Bearer dev-token |
+| FastAPI docs | http://localhost:8080/docs | Bearer token from `python -m src.serving.auth` |
 | MLflow UI | http://localhost:5000 | — |
 | Grafana | http://localhost:3000 | admin / pulsede |
 | Prefect UI | http://localhost:4200 | — |
@@ -239,7 +239,7 @@ streamlit run src/dashboard/streamlit_lite.py
 
 | Component | Production | Lite mode |
 |---|---|---|
-| Message queue | Kafka (exactly-once, durable) | Direct function call |
+| Message queue | Kafka (at-least-once, duplicates removed on write) | Direct function call |
 | Persistence | TimescaleDB hypertable | SQLite |
 | Cache | Redis sorted set + pub/sub | In-memory dict |
 | Deduplication | SimHash + Redis 24h window | In-memory hash set |
@@ -253,37 +253,14 @@ The ML ensemble architecture, evaluation metrics, feature engineering logic, dri
 
 ---
 
-## Benchmark results
+## What has been measured
 
-> Measured on CPU (Windows, no GPU): see [BENCHMARKS.md](BENCHMARKS.md) for full details.
+One lite-mode run on a CPU laptop with 15 demo headlines took 46.74 s, about 3.1 s per article, with T=10 dropout
+passes and three models. Loading cached weights took 12.5 s.
 
-| Metric | Value | Notes |
-|---|---|---|
-| Accuracy | **86.7%** | 15-article batch, simulated ground truth |
-| Negative class F1 | **0.909** | 100% recall: critical for risk systems |
-| Positive class F1 | **0.889** | |
-| MCC | **0.744** | balanced metric, robust to class imbalance |
-| Brier Score | **0.099** | probabilistic output quality |
-| Avg ensemble confidence | **89.7%** | across live financial headlines |
-| p50 inference latency | **149ms** | per article, CPU, 3 models |
-| p95 inference latency | **190ms** | per article, CPU, 3 models |
-| Model warm-start time | **12.5s** | weights cached after first run |
-| MC Dropout passes | **T=10** | production; T=3 for CPU lite mode |
-| Uncertainty threshold | **0.15** | production; 0.55 for CPU lite mode |
-
-**Notable:** Negative class recall = **1.000** on this batch; the ensemble
-correctly identified every negative article. In financial risk applications
-this is the most commercially important result: a missed negative signal
-costs more than a false alarm.
-
-**Calibration gap:** ECE = 0.194 pre-calibration. Temperature scaling
-(implemented in `src/ml/ensemble.py`) targets ECE < 0.05 post-calibration.
-Brier Score of 0.099 confirms the probability outputs are already near
-the good threshold without calibration.
-
-**Macro F1 note:** The 15-item batch produced macro F1 of 0.5993 and
-contained no neutral reference labels. A three-class evaluation requires
-labelled examples from all three classes.
+There is no accuracy, F1 or calibration result yet, because the project has not been scored on independently
+labelled data. Earlier figures on this page (86.7% accuracy, 149 ms latency) came from partly random inputs and are
+withdrawn. [BENCHMARKS.md](BENCHMARKS.md) explains why and lists what still has to be measured.
 
 ---
 

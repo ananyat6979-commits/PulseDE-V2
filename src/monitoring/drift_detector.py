@@ -3,7 +3,7 @@
 Checks (run hourly via Prefect):
   PSI on confidence scores        — threshold 0.2
   Chi-squared on label counts     — alert if p < 0.01
-  Jensen-Shannon divergence       — alert if > 0.1
+  Jensen-Shannon divergence       — on mean predicted probabilities, alert if > 0.1
 
 Outputs:
   Prometheus gauges (always)
@@ -43,19 +43,18 @@ class DriftReport:
 class DriftDetector:
     def __init__(self) -> None:
         self._ref_confidence: np.ndarray | None = None
-        self._ref_label_dist: np.ndarray | None = None
+        self._ref_label_counts: np.ndarray | None = None
+        self._ref_mean_proba: np.ndarray | None = None
 
-    def set_reference(self, confidence_scores: list[float], sentiment_labels: list[str]) -> None:
+    def set_reference(
+        self,
+        confidence_scores: list[float],
+        sentiment_labels: list[str],
+        proba: np.ndarray,
+    ) -> None:
         self._ref_confidence = np.array(confidence_scores, dtype=np.float32)
-        counts = np.array(
-            [
-                sum(1 for s in sentiment_labels if s == "positive"),
-                sum(1 for s in sentiment_labels if s == "negative"),
-                sum(1 for s in sentiment_labels if s == "neutral"),
-            ],
-            dtype=np.float32,
-        )
-        self._ref_label_dist = counts / counts.sum()
+        self._ref_label_counts = self._label_counts(sentiment_labels)
+        self._ref_mean_proba = proba.mean(axis=0)
         logger.info("drift_reference_set n=%d", len(confidence_scores))
 
     def check(
@@ -64,7 +63,11 @@ class DriftDetector:
         current_sentiments: list[str],
         current_proba: np.ndarray,
     ) -> DriftReport:
-        if self._ref_confidence is None or self._ref_label_dist is None:
+        if (
+            self._ref_confidence is None
+            or self._ref_label_counts is None
+            or self._ref_mean_proba is None
+        ):
             raise RuntimeError("Call set_reference() first")
 
         alerts: list[str] = []
@@ -76,24 +79,15 @@ class DriftDetector:
             alerts.append(f"PSI={psi:.4f} > {settings.monitoring.psi_threshold}")
             logger.warning("drift_psi_alert psi=%.4f", psi)
 
-        cur_counts = np.array(
-            [
-                sum(1 for s in current_sentiments if s == "positive"),
-                sum(1 for s in current_sentiments if s == "negative"),
-                sum(1 for s in current_sentiments if s == "neutral"),
-            ],
-            dtype=np.float32,
-        )
-        ref_expected = self._ref_label_dist * cur_counts.sum()
-        _, pvalue, _, _ = chi2_contingency(np.vstack([cur_counts, ref_expected]).clip(min=1))
+        table = np.vstack([self._label_counts(current_sentiments), self._ref_label_counts])
+        table = table[:, table.sum(axis=0) > 0]  # a label seen in neither window says nothing
+        pvalue = chi2_contingency(table)[1] if table.shape[1] > 1 else 1.0
         CHI2_PVALUE_GAUGE.set(float(pvalue))
         if pvalue < 0.01:
             alerts.append(f"Label drift chi2 p={pvalue:.4f}")
             logger.warning("drift_label_alert pvalue=%.4f", pvalue)
 
-        ref_proba = self._ref_label_dist
-        cur_mean_proba = current_proba.mean(axis=0)
-        js = self._js(ref_proba, cur_mean_proba)
+        js = self._js(self._ref_mean_proba, current_proba.mean(axis=0))
         JS_DIV_GAUGE.set(float(js))
         if js > 0.1:
             alerts.append(f"Prediction drift JS={js:.4f}")
@@ -107,6 +101,10 @@ class DriftDetector:
             is_drifting=bool(alerts),
             alerts=alerts,
         )
+
+    @staticmethod
+    def _label_counts(labels: list[str]) -> np.ndarray:
+        return np.array([labels.count(name) for name in ("positive", "negative", "neutral")])
 
     @staticmethod
     def _psi(reference: np.ndarray, current: np.ndarray, n_bins: int = 10) -> float:

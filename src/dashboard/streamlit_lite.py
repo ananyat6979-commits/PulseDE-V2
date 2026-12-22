@@ -24,7 +24,7 @@ st.set_page_config(
 
 
 @st.cache_data(ttl=10)
-def load_data():
+def load_data() -> pd.DataFrame:
     try:
         con = sqlite3.connect(DB_PATH)
         df = pd.read_sql(
@@ -77,7 +77,7 @@ with col1:
         template="plotly_white",
         labels={"ensemble_confidence": "Confidence", "ensemble_sentiment": "Sentiment"},
     )
-    fig.update_layout(height=320, showlegend=False, margin=dict(l=0, r=0, t=10, b=0))
+    fig.update_layout(height=320, showlegend=False, margin={"l": 0, "r": 0, "t": 10, "b": 0})
     st.plotly_chart(fig, width="stretch")
 
 with col2:
@@ -93,7 +93,7 @@ with col2:
         hole=0.55,
         template="plotly_white",
     )
-    fig.update_layout(height=300, margin=dict(l=0, r=0, t=10, b=0))
+    fig.update_layout(height=300, margin={"l": 0, "r": 0, "t": 10, "b": 0})
     st.plotly_chart(fig, width="stretch")
 
 if "ensemble_uncertainty" in df.columns:
@@ -108,7 +108,7 @@ if "ensemble_uncertainty" in df.columns:
         template="plotly_white",
         hover_data=["headline"] if "headline" in df.columns else None,
     )
-    fig.update_layout(height=300, margin=dict(l=0, r=0, t=10, b=0))
+    fig.update_layout(height=300, margin={"l": 0, "r": 0, "t": 10, "b": 0})
     st.plotly_chart(fig, width="stretch")
 
 st.subheader("All articles")
@@ -128,7 +128,7 @@ show_cols = [
 ]
 
 
-def colour_row(row):
+def colour_row(row: pd.Series) -> list[str]:
     c = SENTIMENT_COLOURS.get(str(row.get("ensemble_sentiment", "")), "")
     bg = f"background-color: {c}22" if c else ""
     return [bg] * len(row)

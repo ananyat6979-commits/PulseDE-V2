@@ -46,6 +46,12 @@ _LABEL_MAPS: dict[str, dict[str, Sentiment]] = {
     },
 }
 
+_REVISIONS: dict[str, str] = {
+    settings.ml.primary_model: settings.ml.primary_revision,
+    settings.ml.secondary_model: settings.ml.secondary_revision,
+    settings.ml.tertiary_model: settings.ml.tertiary_revision,
+}
+
 _IDX_TO_SENTIMENT = [Sentiment.POSITIVE, Sentiment.NEGATIVE, Sentiment.NEUTRAL]
 
 
@@ -54,8 +60,16 @@ class _MCDropoutModel:
 
     def __init__(self, model_name: str) -> None:
         self.name = model_name
-        self.tokenizer = AutoTokenizer.from_pretrained(model_name, use_fast=False)
-        self.model = AutoModelForSequenceClassification.from_pretrained(model_name)
+        revision = _REVISIONS[model_name]
+        self.tokenizer = AutoTokenizer.from_pretrained(
+            model_name,
+            use_fast=False,
+            revision=revision,
+        )
+        self.model = AutoModelForSequenceClassification.from_pretrained(
+            model_name,
+            revision=revision,
+        )
         self.model.to(settings.ml.device)
         self._label_map = _LABEL_MAPS[model_name]
         self._id2label: dict[int, str] = self.model.config.id2label
@@ -113,7 +127,7 @@ class SentimentEnsemble:
         per_model_probs: list[np.ndarray] = []
         model_preds_per_text: list[list[ModelPrediction]] = [[] for _ in texts]
 
-        for i, model in enumerate(self._models):
+        for model in self._models:
             t0 = time.perf_counter()
             preds = model.predict(texts, enable_dropout=False)
             latency_ms = (time.perf_counter() - t0) * 1000 / len(texts)
@@ -215,10 +229,12 @@ class SentimentEnsemble:
 
         mean_probs = np.stack(mc_samples, axis=0).mean(axis=0)
         # Normalise entropy to [0,1] by dividing by ln(3)
-        return entr(mean_probs).sum(axis=1) / np.log(3)
+        entropy: np.ndarray = entr(mean_probs).sum(axis=1) / np.log(3)
+        return entropy
 
     @staticmethod
     def _softmax(logits: np.ndarray) -> np.ndarray:
         shifted = logits - logits.max(axis=1, keepdims=True)
         exp = np.exp(shifted)
-        return exp / exp.sum(axis=1, keepdims=True)
+        normalised: np.ndarray = exp / exp.sum(axis=1, keepdims=True)
+        return normalised

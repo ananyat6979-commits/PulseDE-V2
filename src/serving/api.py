@@ -7,15 +7,14 @@ POST /v1/sentiment/analyse          synchronous on-demand inference
 GET  /v1/health                     liveness + readiness probe
 WS   /ws/realtime                   live stream via Redis pub/sub
 
-Auth:       Bearer JWT (HS256)
-Rate limit: Redis sliding window (60 req/min per user)
+Auth:       Bearer JWT (HS256) on every route except health, and on the WebSocket handshake
+Rate limit: Redis fixed window (60 req/min per user)
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 import uvicorn
@@ -30,11 +29,11 @@ from fastapi import (
     status,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from jose import JWTError, jwt
 from pydantic import BaseModel, Field
 
 from config.settings import settings
 from src.ml.ensemble import SentimentEnsemble
+from src.serving.auth import signing_key, subject_of
 from src.storage.redis_cache import RedisCache
 from src.storage.timescale_writer import TimescaleWriter
 
@@ -62,6 +61,7 @@ _cache: RedisCache | None = None
 @app.on_event("startup")
 async def _startup() -> None:
     global _ensemble, _db, _cache
+    signing_key()  # refuse to start without a private key
     _ensemble = SentimentEnsemble()
     _db = TimescaleWriter()
     _cache = RedisCache()
@@ -84,31 +84,16 @@ def get_ensemble() -> SentimentEnsemble:
 
 
 # ── Auth ───────────────────────────────────────────────────────────────────────
-def create_access_token(subject: str) -> str:
-    expire = datetime.now(UTC) + timedelta(minutes=settings.api.access_token_expire_minutes)
-    return jwt.encode(
-        {"sub": subject, "exp": expire},
-        settings.api.secret_key.get_secret_value(),
-        algorithm=settings.api.algorithm,
-    )
-
-
 async def get_current_user(request: Request) -> str:
-    auth = request.headers.get("Authorization", "")
-    if not auth.startswith("Bearer "):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing token")
-    try:
-        payload = jwt.decode(
-            auth.removeprefix("Bearer ").strip(),
-            settings.api.secret_key.get_secret_value(),
-            algorithms=[settings.api.algorithm],
+    subject = subject_of(request.headers.get("Authorization"))
+    if subject is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing or invalid token"
         )
-        return str(payload["sub"])
-    except JWTError:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+    return subject
 
 
-async def check_rate_limit(
+def check_rate_limit(
     request: Request,
     cache: RedisCache = Depends(get_cache),
     client_id: str = Depends(get_current_user),
@@ -139,7 +124,7 @@ class HealthResponse(BaseModel):
 
 # ── Endpoints ──────────────────────────────────────────────────────────────────
 @app.get("/v1/health", response_model=HealthResponse, tags=["ops"])
-async def health(
+def health(
     db: TimescaleWriter = Depends(get_db),
     cache: RedisCache = Depends(get_cache),
 ) -> HealthResponse:
@@ -161,7 +146,7 @@ async def health(
 
 
 @app.get("/v1/sentiment/latest", tags=["sentiment"])
-async def get_latest(
+def get_latest(
     _: RateDep,
     n: int = Query(default=50, ge=1, le=500),
     cache: RedisCache = Depends(get_cache),
@@ -172,7 +157,7 @@ async def get_latest(
 
 
 @app.get("/v1/sentiment/ticker/{ticker}", tags=["sentiment"])
-async def get_ticker(
+def get_ticker(
     ticker: str,
     _: RateDep,
     hours: int = Query(default=24, ge=1, le=168),
@@ -201,7 +186,7 @@ async def get_ticker(
 
 
 @app.get("/v1/sentiment/hourly", tags=["sentiment"])
-async def get_hourly(
+def get_hourly(
     _: RateDep,
     hours: int = Query(default=48, ge=1, le=720),
     db: TimescaleWriter = Depends(get_db),
@@ -210,7 +195,7 @@ async def get_hourly(
 
 
 @app.post("/v1/sentiment/analyse", tags=["inference"])
-async def analyse(
+def analyse(
     body: AnalyseRequest,
     _: RateDep,
     ensemble: SentimentEnsemble = Depends(get_ensemble),
@@ -236,25 +221,35 @@ async def analyse(
 
 
 # ── WebSocket ──────────────────────────────────────────────────────────────────
-_active_ws: set[WebSocket] = set()
+async def _until_disconnect(websocket: WebSocket) -> None:
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        return
 
 
 @app.websocket("/ws/realtime")
 async def websocket_realtime(websocket: WebSocket) -> None:
+    if subject_of(websocket.headers.get("Authorization")) is None:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
     await websocket.accept()
-    _active_ws.add(websocket)
-    cache = get_cache()
-    ps = cache.get_pubsub()
+    ps = await asyncio.to_thread(get_cache().get_pubsub)
+    disconnected = asyncio.create_task(_until_disconnect(websocket))
     try:
-        while True:
-            msg = ps.get_message(ignore_subscribe_messages=True, timeout=0.05)
+        while not disconnected.done():
+            # Redis blocks while it waits, so it waits in a thread and other requests go on.
+            msg = await asyncio.to_thread(
+                ps.get_message, ignore_subscribe_messages=True, timeout=1.0
+            )
             if msg and msg.get("data"):
                 await websocket.send_text(msg["data"])
-            await asyncio.sleep(0.05)
-    except WebSocketDisconnect:
-        _active_ws.discard(websocket)
+    except (WebSocketDisconnect, RuntimeError):
+        logger.info("websocket_closed_while_sending")
     finally:
-        ps.close()
+        disconnected.cancel()
+        await asyncio.to_thread(ps.close)
 
 
 if __name__ == "__main__":

@@ -62,9 +62,22 @@ SELECT create_hypertable(
 """
 
 _CREATE_INDEXES = """
-CREATE INDEX IF NOT EXISTS idx_sr_hash     ON sentiment_results (article_hash);
 CREATE INDEX IF NOT EXISTS idx_sr_source   ON sentiment_results (source, published_at DESC);
-CREATE INDEX IF NOT EXISTS idx_sr_sentiment ON sentiment_results (ensemble_sentiment, published_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sr_sentiment
+    ON sentiment_results (ensemble_sentiment, published_at DESC);
+"""
+
+# One row per article, however often Kafka redelivers it. TimescaleDB needs the time column in every
+# unique index. Copies stored before this index existed are removed once, when it is created.
+_CREATE_UNIQUE = """
+DO $$
+BEGIN
+    IF to_regclass('uq_sr_article') IS NULL THEN
+        DELETE FROM sentiment_results a USING sentiment_results b
+        WHERE a.article_hash = b.article_hash AND a.published_at = b.published_at AND a.id > b.id;
+        CREATE UNIQUE INDEX uq_sr_article ON sentiment_results (article_hash, published_at);
+    END IF;
+END $$;
 """
 
 _CREATE_CAGG = """
@@ -86,6 +99,16 @@ GROUP BY 1, 2, 3
 WITH NO DATA;
 """
 
+_CREATE_CAGG_POLICY = """
+SELECT add_continuous_aggregate_policy(
+    'sentiment_hourly',
+    start_offset => INTERVAL '3 days',
+    end_offset => INTERVAL '1 hour',
+    schedule_interval => INTERVAL '30 minutes',
+    if_not_exists => TRUE
+);
+"""
+
 _INSERT = """
 INSERT INTO sentiment_results (
     published_at, article_hash, headline, url, source,
@@ -100,7 +123,7 @@ INSERT INTO sentiment_results (
     :tickers, :sectors, :is_forward_looking, :has_negation,
     :hedge_score, :market_impact, :is_uncertain
 )
-ON CONFLICT DO NOTHING;
+ON CONFLICT (article_hash, published_at) DO NOTHING;
 """
 
 
@@ -117,17 +140,17 @@ class TimescaleWriter:
         self._bootstrap()
 
     def _bootstrap(self) -> None:
+        # Every statement is safe to repeat, so any error here is a real one and must be seen.
         with self._engine.begin() as conn:
-            conn.execute(text(_CREATE_TABLE))
-            try:
-                conn.execute(text(_CREATE_HYPERTABLE))
-            except Exception:
-                pass  # already a hypertable
-            conn.execute(text(_CREATE_INDEXES))
-            try:
-                conn.execute(text(_CREATE_CAGG))
-            except Exception:
-                pass  # already exists
+            for statement in (
+                _CREATE_TABLE,
+                _CREATE_HYPERTABLE,
+                _CREATE_INDEXES,
+                _CREATE_UNIQUE,
+                _CREATE_CAGG,
+                _CREATE_CAGG_POLICY,
+            ):
+                conn.execute(text(statement))
         logger.info("timescaledb_schema_ready")
 
     def write_batch(self, results: list[SentimentResult]) -> None:

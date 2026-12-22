@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import time
+from calendar import timegm
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -30,6 +31,8 @@ logger = logging.getLogger(__name__)
 
 _SIMHASH_NS = "pulsede:simhash:"
 _HASH_NS = "pulsede:hash:"
+_NEWSAPI_KEY = "pulsede:newsapi:last"
+_NEWSAPI_QUERIES = ("stock market", "earnings", "Fed rates", "inflation", "S&P 500")
 
 
 @dataclass
@@ -68,6 +71,7 @@ class NewsFetcher:
         self._redis: redis_lib.Redis | None = None
         self._seen_hashes: set[str] = set()  # fallback exact dedup
         self._seen_simhashes: list[int] = []  # fallback near-dedup
+        self._newsapi_last: float | None = None
 
         try:
             r = redis_lib.Redis(
@@ -96,9 +100,13 @@ class NewsFetcher:
     # ── Public API ─────────────────────────────────────────────────────────────
 
     def fetch_all(self) -> list[RawArticle]:
-        """Fetch from all sources; return deduplicated articles sorted newest-first."""
+        """Fetch from all sources; return new articles, newest first, up to the configured maximum.
+
+        Nothing is remembered as seen here. Call mark_seen() with the articles that were delivered,
+        so that those cut off by the maximum, or lost on the way, come back on the next fetch."""
         articles: list[RawArticle] = []
-        articles.extend(self._fetch_newsapi())
+        if self._newsapi_due():
+            articles.extend(self._fetch_newsapi())
         articles.extend(self._fetch_rss_feeds())
         if settings.news.alpha_vantage_key:
             articles.extend(self._fetch_alpha_vantage())
@@ -116,16 +124,40 @@ class NewsFetcher:
             )
         return unique[: settings.news.max_articles_per_fetch]
 
+    def mark_seen(self, articles: list[RawArticle]) -> None:
+        """Remember delivered articles, so that later fetches skip them and close copies of them."""
+        ttl = settings.redis.dedup_window_seconds
+        for article in articles:
+            sh_int = Simhash(article.headline).value
+            if self._redis:
+                pipe = self._redis.pipeline()
+                pipe.setex(f"{_HASH_NS}{article.content_hash}", ttl, "1")
+                pipe.setex(f"{_SIMHASH_NS}{sh_int}", ttl, str(sh_int))
+                pipe.execute()
+            else:
+                self._seen_hashes.add(article.content_hash)
+                self._seen_simhashes.append(sh_int)
+
     # ── Source adapters ────────────────────────────────────────────────────────
+
+    def _newsapi_due(self) -> bool:
+        """True when enough time has passed to stay under the daily NewsAPI request limit."""
+        gap = int(86_400 * len(_NEWSAPI_QUERIES) / settings.news.newsapi_daily_requests) + 1
+        if self._redis:
+            return bool(self._redis.set(_NEWSAPI_KEY, "1", nx=True, ex=gap))
+        now = time.monotonic()
+        if self._newsapi_last is not None and now - self._newsapi_last < gap:
+            return False
+        self._newsapi_last = now
+        return True
 
     def _fetch_newsapi(self) -> list[RawArticle]:
         stat = FetchStats(source="newsapi")
         self._stats.append(stat)
         articles: list[RawArticle] = []
-        queries = ["stock market", "earnings", "Fed rates", "inflation", "S&P 500"]
         api_key = settings.news.news_api_key.get_secret_value()
 
-        for query in queries:
+        for query in _NEWSAPI_QUERIES:
             try:
                 resp = self._http.get(
                     "https://newsapi.org/v2/everything",
@@ -171,7 +203,9 @@ class NewsFetcher:
                 source_name = feed.feed.get("title", feed_url)
                 for entry in feed.entries[:20]:
                     pub = entry.get("published_parsed") or entry.get("updated_parsed")
-                    published_at = datetime(*pub[:6], tzinfo=UTC) if pub else datetime.now(UTC)
+                    published_at = (
+                        datetime.fromtimestamp(timegm(pub), UTC) if pub else datetime.now(UTC)
+                    )
                     headline = (entry.get("title") or "").strip()
                     if not headline:
                         continue
@@ -235,12 +269,16 @@ class NewsFetcher:
     def _deduplicate(self, articles: list[RawArticle]) -> Iterator[RawArticle]:
         """Two-stage dedup: exact hash → SimHash near-duplicate.
 
+        Compares with everything marked as seen, and with the earlier articles of this fetch.
         Uses Redis if available, falls back to in-memory sets if not.
         """
-        ttl = settings.redis.dedup_window_seconds
+        batch_hashes: set[str] = set()
+        batch_simhashes: list[int] = []
 
         for article in articles:
             # ── Stage 1: exact hash ────────────────────────────────────────────
+            if article.content_hash in batch_hashes:
+                continue
             if self._redis:
                 exact_key = f"{_HASH_NS}{article.content_hash}"
                 if self._redis.exists(exact_key):
@@ -251,19 +289,13 @@ class NewsFetcher:
 
             # ── Stage 2: SimHash near-duplicate ────────────────────────────────
             sh_int = Simhash(article.headline).value
+            if any((sh_int ^ other).bit_count() < 4 for other in batch_simhashes):
+                continue
             if self._is_near_duplicate(sh_int):
                 continue
 
-            # ── Mark as seen ───────────────────────────────────────────────────
-            if self._redis:
-                pipe = self._redis.pipeline()
-                pipe.setex(f"{_HASH_NS}{article.content_hash}", ttl, "1")
-                pipe.setex(f"{_SIMHASH_NS}{sh_int}", ttl, str(sh_int))
-                pipe.execute()
-            else:
-                self._seen_hashes.add(article.content_hash)
-                self._seen_simhashes.append(sh_int)
-
+            batch_hashes.add(article.content_hash)
+            batch_simhashes.append(sh_int)
             yield article
 
     def _is_near_duplicate(self, simhash_int: int) -> bool:

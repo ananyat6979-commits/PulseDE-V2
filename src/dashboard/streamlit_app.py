@@ -14,21 +14,35 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
+import os
+import sys
 import threading
 import time
 from collections import deque
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import plotly.express as px
 import requests
 import streamlit as st
+import websocket
 
-API_BASE = "http://localhost:8080/v1"
-WS_URL = "ws://localhost:8080/ws/realtime"
-API_TOKEN = "dev-token"
-HEADERS = {"Authorization": f"Bearer {API_TOKEN}"}
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # Streamlit runs this file as a script
+from src.serving.auth import InsecureKeyError, create_access_token, signing_key
+
+logger = logging.getLogger(__name__)
+
+API_BASE = os.getenv("API_BASE", "http://localhost:8080/v1")
+WS_URL = os.getenv("WS_URL", "ws://localhost:8080/ws/realtime")
+
+
+def auth_header() -> dict[str, str]:
+    """A fresh token each time, because tokens expire."""
+    return {"Authorization": f"Bearer {create_access_token('dashboard')}"}
+
 
 SENTIMENT_COLOURS = {
     "positive": "#22c55e",
@@ -43,66 +57,47 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# ── Session state ──────────────────────────────────────────────────────────────
-if "live_queue" not in st.session_state:
-    st.session_state.live_queue: deque = deque(maxlen=200)
-if "ws_started" not in st.session_state:
-    st.session_state.ws_started = False
-
 
 # ── WebSocket background listener ──────────────────────────────────────────────
-def _start_ws_listener() -> None:
-    """Push new results into session_state.live_queue from a daemon thread."""
-    try:
-        import websocket  # websocket-client
+@st.cache_resource
+def live_feed() -> deque[dict[str, Any]]:
+    """One listener per server, filling a queue that every page view reads."""
+    queue: deque[dict[str, Any]] = deque(maxlen=200)
 
-        def on_message(_ws: Any, message: str) -> None:
-            try:
-                st.session_state.live_queue.appendleft(json.loads(message))
-            except Exception:
-                pass
+    def on_message(_ws: Any, message: str) -> None:
+        queue.appendleft(json.loads(message))
 
-        def _run() -> None:
-            while True:
-                try:
-                    ws = websocket.WebSocketApp(WS_URL, on_message=on_message)
-                    ws.run_forever(ping_interval=30, ping_timeout=10)
-                except Exception:
-                    time.sleep(5)
+    def on_error(_ws: Any, error: Exception) -> None:
+        logger.warning("live_feed_error %s", error)
 
-        threading.Thread(target=_run, daemon=True).start()
-    except ImportError:
-        pass  # websocket-client not installed — live feed disabled
+    def _run() -> None:
+        while True:
+            websocket.WebSocketApp(
+                WS_URL, header=auth_header(), on_message=on_message, on_error=on_error
+            ).run_forever(ping_interval=30, ping_timeout=10)
+            time.sleep(5)
 
-
-if not st.session_state.ws_started:
-    _start_ws_listener()
-    st.session_state.ws_started = True
+    threading.Thread(target=_run, daemon=True).start()
+    return queue
 
 
 # ── Data loaders (cached) ──────────────────────────────────────────────────────
 @st.cache_data(ttl=30)
 def load_recent(n: int = 300) -> pd.DataFrame:
-    try:
-        r = requests.get(
-            f"{API_BASE}/sentiment/latest", params={"n": n}, headers=HEADERS, timeout=5
-        )
-        r.raise_for_status()
-        return pd.DataFrame(r.json())
-    except Exception:
-        return pd.DataFrame()
+    r = requests.get(
+        f"{API_BASE}/sentiment/latest", params={"n": n}, headers=auth_header(), timeout=5
+    )
+    r.raise_for_status()
+    return pd.DataFrame(r.json())
 
 
 @st.cache_data(ttl=300)
 def load_hourly(hours: int = 48) -> pd.DataFrame:
-    try:
-        r = requests.get(
-            f"{API_BASE}/sentiment/hourly", params={"hours": hours}, headers=HEADERS, timeout=5
-        )
-        r.raise_for_status()
-        return pd.DataFrame(r.json())
-    except Exception:
-        return pd.DataFrame()
+    r = requests.get(
+        f"{API_BASE}/sentiment/hourly", params={"hours": hours}, headers=auth_header(), timeout=5
+    )
+    r.raise_for_status()
+    return pd.DataFrame(r.json())
 
 
 # ── Sidebar ────────────────────────────────────────────────────────────────────
@@ -134,7 +129,7 @@ with st.sidebar:
         try:
             r = requests.get(
                 f"{API_BASE}/sentiment/ticker/{ticker_query.upper()}",
-                headers=HEADERS,
+                headers=auth_header(),
                 timeout=5,
             )
             if r.ok:
@@ -143,8 +138,12 @@ with st.sidebar:
                 c1.metric("Positive", f"{t['positive_pct'] * 100:.1f}%")
                 c2.metric("Negative", f"{t['negative_pct'] * 100:.1f}%")
                 st.metric("Articles", t["article_count"])
-        except Exception:
-            st.warning("Ticker not found or API offline")
+            elif r.status_code == 404:
+                st.info(f"No articles for {ticker_query.upper()} in this window.")
+            else:
+                st.warning(f"The API answered {r.status_code}.")
+        except (requests.RequestException, InsecureKeyError) as exc:
+            st.warning(f"Ticker lookup failed: {exc}")
 
     st.divider()
     st.caption("Model stack")
@@ -161,13 +160,21 @@ st.title("📡 PulseDE — Financial Sentiment Intelligence")
 try:
     health = requests.get(f"{API_BASE}/health", timeout=2).json()
     badge = "🟢 API Online" if health["status"] == "ok" else "🟡 API Degraded"
-except Exception:
+except requests.RequestException:
     badge = "🔴 API Offline"
 st.caption(badge)
 
 # ── Load + filter ──────────────────────────────────────────────────────────────
-df_raw = load_recent(n=500)
-df_hourly = load_hourly(hours=hours)
+try:
+    signing_key()
+    df_raw = load_recent(n=500)
+    df_hourly = load_hourly(hours=hours)
+except InsecureKeyError as exc:
+    st.error(str(exc))
+    st.stop()
+except requests.RequestException as exc:
+    st.error(f"The API did not return data: {exc}")
+    st.stop()
 
 if df_raw.empty:
     st.warning("No data available — ensure the pipeline is running.")
@@ -223,7 +230,7 @@ with r1c1:
             template="plotly_white",
             labels={"article_count": "Articles", "bucket": "", "ensemble_sentiment": "Sentiment"},
         )
-        fig.update_layout(height=320, margin=dict(l=0, r=0, t=10, b=0))
+        fig.update_layout(height=320, margin={"l": 0, "r": 0, "t": 10, "b": 0})
         st.plotly_chart(fig, use_container_width=True)
     else:
         st.info("Hourly rollup accumulating — check back in ~1 hour.")
@@ -242,7 +249,7 @@ with r1c2:
             hole=0.55,
             template="plotly_white",
         )
-        fig.update_layout(height=320, margin=dict(l=0, r=0, t=10, b=0))
+        fig.update_layout(height=320, margin={"l": 0, "r": 0, "t": 10, "b": 0})
         st.plotly_chart(fig, use_container_width=True)
 
 # ── Row 2: violin + scatter ────────────────────────────────────────────────────
@@ -261,7 +268,7 @@ with r2c1:
         template="plotly_white",
         labels={"ensemble_confidence": "Confidence", "ensemble_sentiment": "Sentiment"},
     )
-    fig.update_layout(height=300, margin=dict(l=0, r=0, t=10, b=0), showlegend=False)
+    fig.update_layout(height=300, margin={"l": 0, "r": 0, "t": 10, "b": 0}, showlegend=False)
     st.plotly_chart(fig, use_container_width=True)
 
 with r2c2:
@@ -282,7 +289,7 @@ with r2c2:
                 "ensemble_uncertainty": "Uncertainty (MC dropout entropy)",
             },
         )
-        fig.update_layout(height=300, margin=dict(l=0, r=0, t=10, b=0))
+        fig.update_layout(height=300, margin={"l": 0, "r": 0, "t": 10, "b": 0})
         st.plotly_chart(fig, use_container_width=True)
     else:
         st.info("Uncertainty data not available.")
@@ -305,10 +312,10 @@ if "tickers" in df.columns and n:
             pivot,
             color_continuous_scale="RdYlGn",
             aspect="auto",
-            labels=dict(x="Sentiment", y="Ticker", color="Count"),
+            labels={"x": "Sentiment", "y": "Ticker", "color": "Count"},
             template="plotly_white",
         )
-        fig.update_layout(height=420, margin=dict(l=0, r=0, t=10, b=0))
+        fig.update_layout(height=420, margin={"l": 0, "r": 0, "t": 10, "b": 0})
         st.plotly_chart(fig, use_container_width=True)
     else:
         st.info("No ticker data in this window.")
@@ -316,7 +323,7 @@ if "tickers" in df.columns and n:
 # ── Live feed table ────────────────────────────────────────────────────────────
 st.subheader("Live article feed")
 
-live = list(st.session_state.live_queue)
+live = list(live_feed())
 display_df = pd.DataFrame(live if live else df.head(50).to_dict("records"))
 
 if not display_df.empty and "ensemble_sentiment" in display_df.columns:

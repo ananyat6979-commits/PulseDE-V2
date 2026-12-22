@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 from datetime import timedelta
+from typing import Any
 
 import mlflow
 import numpy as np
@@ -43,14 +44,21 @@ def fetch_and_publish_task() -> int:
     log = get_run_logger()
     with NewsFetcher() as fetcher:
         articles = fetcher.fetch_all()
-    log.info(f"Fetched {len(articles)} unique articles")
-
-    if articles:
+        log.info(f"Fetched {len(articles)} unique articles")
+        if not articles:
+            return 0
         with ArticleProducer() as producer:
-            producer.publish_batch(articles)
-        log.info(f"Published {len(articles)} articles to Kafka")
+            delivered = producer.publish_batch(articles)
+        fetcher.mark_seen(delivered)
 
-    return len(articles)
+    log.info(f"Published {len(delivered)} of {len(articles)} articles to Kafka")
+    if not delivered:
+        raise RuntimeError("Kafka confirmed none of the articles")
+    return len(delivered)
+
+
+def _probabilities(rows: list[dict[str, Any]]) -> np.ndarray:
+    return np.array([[r["positive_prob"], r["negative_prob"], r["neutral_prob"]] for r in rows])
 
 
 @task(
@@ -59,7 +67,7 @@ def fetch_and_publish_task() -> int:
     retry_delay_seconds=60,
     tags=["monitoring"],
 )
-def check_drift_task(lookback_hours: int = 1, reference_hours: int = 24) -> dict:
+def check_drift_task(lookback_hours: int = 1, reference_hours: int = 24) -> dict[str, Any]:
     log = get_run_logger()
     db = TimescaleWriter()
     detector = DriftDetector()
@@ -72,6 +80,7 @@ def check_drift_task(lookback_hours: int = 1, reference_hours: int = 24) -> dict
     detector.set_reference(
         [r["ensemble_confidence"] for r in reference],
         [r["ensemble_sentiment"] for r in reference],
+        _probabilities(reference),
     )
 
     current = db.query_recent(hours=lookback_hours, limit=500)
@@ -79,13 +88,10 @@ def check_drift_task(lookback_hours: int = 1, reference_hours: int = 24) -> dict
         log.info("Insufficient current data — skipping")
         return {}
 
-    cur_proba = np.array(
-        [[r["positive_prob"], r["negative_prob"], r["neutral_prob"]] for r in current]
-    )
     report = detector.check(
         [r["ensemble_confidence"] for r in current],
         [r["ensemble_sentiment"] for r in current],
-        cur_proba,
+        _probabilities(current),
     )
 
     try:

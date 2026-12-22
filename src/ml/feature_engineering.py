@@ -13,12 +13,14 @@ Extracted per-article:
 from __future__ import annotations
 
 import re
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from transformers import pipeline as hf_pipeline
 
 from config.settings import settings
 from src.ingestion.schema import EntityMention, MarketImpact
+
+_load_pipeline: Any = hf_pipeline  # its overloads do not accept a plain task name
 
 _HEDGE_WORDS = frozenset(
     [
@@ -73,7 +75,7 @@ _FLS_REGEX = re.compile(
     re.IGNORECASE,
 )
 
-_TICKER_RE = re.compile(r"\b([A-Z]{1,5})\b")
+_TICKER_RE = re.compile(r"(\$?)\b([A-Z]{1,5})\b")
 
 _TICKER_TO_SECTOR: dict[str, str] = {
     "AAPL": "Technology",
@@ -108,49 +110,6 @@ _TICKER_TO_SECTOR: dict[str, str] = {
     "BTC": "Crypto",
     "ETH": "Crypto",
 }
-
-_TICKER_BLOCKLIST = frozenset(
-    [
-        "I",
-        "A",
-        "AT",
-        "BE",
-        "BY",
-        "FOR",
-        "IT",
-        "IN",
-        "IS",
-        "OR",
-        "ON",
-        "OF",
-        "TO",
-        "US",
-        "ARE",
-        "CEO",
-        "CFO",
-        "IPO",
-        "ETF",
-        "GDP",
-        "FED",
-        "SEC",
-        "FTC",
-        "FDA",
-        "AI",
-        "ML",
-        "CAGR",
-        "YOY",
-        "QOQ",
-        "EPS",
-        "PE",
-        "EV",
-        "EBIT",
-        "EBITDA",
-        "Q1",
-        "Q2",
-        "Q3",
-        "Q4",
-    ]
-)
 
 _HIGH_IMPACT_KEYWORDS = [
     "crash",
@@ -229,9 +188,9 @@ class FinancialFeatureExtractor:
     def extract_batch(self, texts: list[tuple[str, str]]) -> list[FeatureVector]:
         return [self.extract(h, b) for h, b in texts]
 
-    def _get_ner(self) -> object:
+    def _get_ner(self) -> Any:
         if self._ner is None:
-            self._ner = hf_pipeline(
+            self._ner = _load_pipeline(
                 "ner",
                 model=settings.ml.ner_model,
                 aggregation_strategy="simple",
@@ -239,9 +198,9 @@ class FinancialFeatureExtractor:
             )
         return self._ner
 
-    def _get_zsc(self) -> object:
+    def _get_zsc(self) -> Any:
         if self._zsc is None:
-            self._zsc = hf_pipeline(
+            self._zsc = _load_pipeline(
                 "zero-shot-classification",
                 model="facebook/bart-large-mnli",
                 device=settings.ml.device,
@@ -252,7 +211,7 @@ class FinancialFeatureExtractor:
         if not text:
             return []
         try:
-            raw = self._get_ner()(text)  # type: ignore[operator]
+            raw = self._get_ner()(text)
             return [
                 EntityMention(
                     text=e["word"],
@@ -268,9 +227,15 @@ class FinancialFeatureExtractor:
             return []
 
     def _extract_tickers(self, text: str) -> list[str]:
-        candidates = _TICKER_RE.findall(text)
+        """Symbols written as $XYZ, and bare symbols from the known list.
+
+        Any other word in capitals is as likely to be NATO, CPI or CEO as a ticker."""
         return list(
-            dict.fromkeys(t for t in candidates if t not in _TICKER_BLOCKLIST and len(t) >= 2)
+            dict.fromkeys(
+                word
+                for dollar, word in _TICKER_RE.findall(text)
+                if dollar or word in _TICKER_TO_SECTOR
+            )
         )
 
     def _extract_sectors(self, tickers: list[str]) -> list[str]:
@@ -294,7 +259,7 @@ class FinancialFeatureExtractor:
             return MarketImpact.MEDIUM
         try:
             zsc = self._get_zsc()
-            result = zsc(  # type: ignore[operator]
+            result = zsc(
                 headline,
                 candidate_labels=[
                     "high market impact",
