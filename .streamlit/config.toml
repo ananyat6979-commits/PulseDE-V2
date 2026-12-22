@@ -1,0 +1,36 @@
+[theme]
+font = "'Libre Franklin', 'Franklin Gothic Medium', Arial, sans-serif"
+codeFont = "'Libre Franklin', Arial, sans-serif"
+baseRadius = "none"
+headingFontWeights = [800, 750, 700]
+headingFontSizes = ["2.1rem", "1.3rem", "1.1rem"]
+showWidgetBorder = true
+
+[[theme.fontFaces]]
+family = "Libre Franklin"
+url = "app/static/libre-franklin.woff2"
+weight = "100 900"
+style = "normal"
+
+[theme.light]
+primaryColor = "#1f5c3d"
+backgroundColor = "#fbfdf9"
+secondaryBackgroundColor = "#e3f0e2"
+textColor = "#14241b"
+borderColor = "#a9c7ad"
+
+[theme.dark]
+primaryColor = "#347d54"
+backgroundColor = "#0f1c16"
+secondaryBackgroundColor = "#182b21"
+textColor = "#e2ede4"
+borderColor = "#3a5a47"
+
+[server]
+enableStaticServing = true
+
+[client]
+toolbarMode = "viewer"
+
+[browser]
+gatherUsageStats = false

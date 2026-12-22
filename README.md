@@ -49,7 +49,9 @@ PulseDE/
 │   ├── orchestration/
 │   │   └── pipeline.py               # Prefect 2 flows: fetch (5 min) + drift check (1 h)
 │   └── dashboard/
-│       └── streamlit_app.py          # Live WebSocket feed · Plotly · ticker heatmap · violin
+│       ├── streamlit_app.py          # Full page: filters · REST + WebSocket feed
+│       ├── streamlit_lite.py         # Same page read from SQLite
+│       └── page.py · parts.py        # Shared listing and charts
 ├── tests/
 │   ├── unit/test_ml.py               # 40+ unit tests — no infra deps, fully mocked NER/ZSC
 │   └── integration/                  # Scaffold for DB/Redis/Kafka integration tests
@@ -264,28 +266,15 @@ withdrawn. [BENCHMARKS.md](BENCHMARKS.md) explains why and lists what still has 
 
 ---
 
-## Dashboard screenshots
+## The dashboard
 
-> Running in lite mode: SQLite backend, no Docker required.
-> Full production stack uses TimescaleDB, Kafka, and Redis.
+Both modes draw the same page. It opens with a count of the readings, then lists the headlines marked unsure so that
+a person can read them first. Every headline has one bar: the negative share runs left from the centre line, the
+positive share runs right, and neutral is the space left over.
 
-### Overview: KPI cards, confidence violin, sentiment mix
-![Dashboard overview](docs/screenshots/dashboard_overview.png)
-
-### Uncertainty vs confidence (MC Dropout entropy)
-![Uncertainty scatter](docs/screenshots/dashboard_scatter.png)
-
-*Each point is one article. High uncertainty (y-axis) correctly flags
-ambiguous headlines regardless of confidence (x-axis). The scatter
-shows the MC Dropout signal working:  high-confidence articles can
-still be flagged as uncertain when the three models disagree.*
-
-### Article table with colour-coded sentiment
-![Article table](docs/screenshots/dashboard_table.png)
-
-*Green rows = positive, red rows = negative. Columns show raw
-confidence, MC Dropout entropy, market impact classification,
-and detected ticker symbols.*
+The page also counts positive and negative headlines per hour (full mode) and per ticker, and plots confidence against
+uncertainty. Confidence comes from the three models together. Uncertainty is the entropy of repeated dropout runs of
+the first model only. Whether the unsure mark picks out headlines the models get wrong has not been measured.
 
 ---
 
