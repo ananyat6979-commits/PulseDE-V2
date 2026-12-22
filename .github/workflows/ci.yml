@@ -142,6 +142,7 @@ jobs:
   docker-build:
     name: "Docker: ${{ matrix.target }}"
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: [test, security]
     if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
     permissions:
