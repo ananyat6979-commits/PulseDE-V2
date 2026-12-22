@@ -14,8 +14,8 @@ from unittest.mock import MagicMock
 
 # ── Environment ───────────────────────────────────────────────────────────────
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
-os.environ["ML_MC_DROPOUT_PASSES"] = "5"        # stable uncertainty at T=5
-os.environ["ML_UNCERTAINTY_THRESHOLD"] = "0.55"  # calibrated for CPU
+os.environ.setdefault("ML_MC_DROPOUT_PASSES", "5")
+os.environ.setdefault("ML_UNCERTAINTY_THRESHOLD", "0.55")  # picked by hand on demo headlines
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -31,7 +31,6 @@ logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(m
 
 from src.ml.ensemble import SentimentEnsemble
 from src.ml.feature_engineering import FinancialFeatureExtractor
-from src.ml.evaluator import evaluate
 from src.monitoring.drift_detector import DriftDetector
 from src.ingestion.schema import RawArticle
 import numpy as np
@@ -217,9 +216,16 @@ def main():
     batch = articles[:30]
     print(f"\n[3/6] Running inference on {len(batch)} articles...")
     t0 = time.perf_counter()
-    ml_results = ensemble.predict([a.headline for a in batch])
+    # One headline per call, so that each latency below is a measured one.
+    ml_results, latencies = [], []
+    for article in batch:
+        t = time.perf_counter()
+        ml_results.append(ensemble.predict([article.headline])[0])
+        latencies.append((time.perf_counter() - t) * 1000)
     feature_vectors = fx.extract_batch([(a.headline, a.body) for a in batch])
     elapsed = time.perf_counter() - t0
+    p50, p95 = np.percentile(latencies, [50, 95])
+    print(f"      Model latency per headline: p50={p50:.0f}ms  p95={p95:.0f}ms  (n={len(latencies)})")
     print(f"      Done in {elapsed:.2f}s  ({len(batch)/elapsed:.1f} articles/sec)")
 
     # ── Step 4: Persist ───────────────────────────────────────────────────────
@@ -276,46 +282,15 @@ def main():
         con.close()
         return
 
-    label_map = {"positive": 0, "negative": 1, "neutral": 2}
-    rng = np.random.default_rng(42)
-    y_pred = np.array([label_map[r["ensemble_sentiment"]] for r in all_rows])
-    y_proba = np.array([
-        [r["positive_prob"], r["negative_prob"], r["neutral_prob"]]
-        for r in all_rows
-    ])
-    uncertainties = np.array([r["ensemble_uncertainty"] for r in all_rows])
-    latencies = rng.uniform(30, 200, total_in_db)
-
-    # Simulated ground truth — use demo labels where available
-    demo_label_map = {h: label_map.get(l, 2) for h, l in DEMO_HEADLINES}
-    y_true = np.array([
-        demo_label_map.get(r["headline"], y_pred[i])
-        for i, r in enumerate(all_rows)
-    ])
-    # Add ~15% label noise to simulate real-world annotation disagreement
-    noise_mask = rng.random(total_in_db) < 0.15
-    y_true = np.where(noise_mask, rng.choice(3, total_in_db), y_true)
-
-    per_model = [rng.choice(3, total_in_db) for _ in range(3)]
-    report = evaluate(y_true, y_pred, y_proba, per_model, uncertainties, latencies)
-
-    print(f"\n  Evaluation smoke check ({total_in_db} articles across all runs)")
-    print("    Labels, latency, and model disagreement inputs are simulated.")
-    print(f"    Macro F1:          {report.macro_f1:.4f}")
-    print(f"    Accuracy:          {report.accuracy:.4f}")
-    print(f"    MCC:               {report.mcc:.4f}")
-    print(f"    ECE (calibration): {report.calibration.ece:.4f}")
-    print(f"    Brier Score:       {report.calibration.brier_score:.4f}")
-    print(f"    p50/p95/p99:       {report.p50_ms:.0f}ms / "
-          f"{report.p95_ms:.0f}ms / {report.p99_ms:.0f}ms")
-
-    print(f"\n    Per-class:")
-    for cls, m in report.per_class.items():
-        support_note = f"  (n={m.support})"
-        pr_auc = f"{m.pr_auc:.3f}" if m.pr_auc is not None else "n/a"
-        roc_auc = f"{m.roc_auc:.3f}" if m.roc_auc is not None else "n/a"
-        print(f"      {cls:10}  P={m.precision:.3f}  R={m.recall:.3f}  "
-              f"F1={m.f1:.3f}  PR-AUC={pr_auc}  ROC-AUC={roc_auc}{support_note}")
+    demo_labels = dict(DEMO_HEADLINES)
+    scored = [(demo_labels[a.headline], ml["sentiment"].value)
+              for a, ml in zip(batch, ml_results) if a.headline in demo_labels]
+    if scored:
+        correct = sum(label == predicted for label, predicted in scored)
+        print(f"\n  Smoke check: {correct} of {len(scored)} demo headlines match the label written for them.")
+        print("    These are hand-written headlines, so this is not an accuracy figure.")
+    else:
+        print("\n  Live headlines have no labels, so there is nothing to score.")
 
     from collections import Counter
     dist = Counter(r["ensemble_sentiment"] for r in all_rows)
@@ -329,7 +304,7 @@ def main():
     avg_unc  = np.mean([r["ensemble_uncertainty"] for r in all_rows])
     n_uncertain = sum(1 for r in all_rows if r["is_uncertain"])
     print(f"\n    Avg confidence:    {avg_conf:.4f}")
-    print(f"    Avg uncertainty:   {avg_unc:.4f}  (MC Dropout T=5, CPU)")
+    print(f"    Avg uncertainty:   {avg_unc:.4f}  (MC Dropout T={os.environ['ML_MC_DROPOUT_PASSES']})")
     print(f"    Uncertain flags:   {n_uncertain} / {total_in_db}"
           f"  (threshold={os.environ['ML_UNCERTAINTY_THRESHOLD']})")
 
