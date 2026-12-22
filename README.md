@@ -268,6 +268,15 @@ withdrawn. [BENCHMARKS.md](BENCHMARKS.md) explains why and lists what still has 
 
 ## The dashboard
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-dark.png">
+  <img src="docs/screenshots/dashboard-light.png" alt="The dashboard listing 15 demo headlines, with four marked unsure at the top and a bar for each headline showing its negative and positive share">
+</picture>
+
+A lite-mode run on 22 December 2026 with the 15 headlines written for the demo. Two readings differ from the label
+written beside the headline. The first model of the three was unsure about one of them, the Federal Reserve rate hikes
+read as 92% positive. The other, a possible rate cut read as 72% negative, was not marked.
+
 Both modes draw the same page. It opens with a count of the readings, then lists the headlines marked unsure so that
 a person can read them first. Every headline has one bar: the negative share runs left from the centre line, the
 positive share runs right, and neutral is the space left over.
