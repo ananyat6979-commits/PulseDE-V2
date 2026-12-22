@@ -20,17 +20,21 @@ COPY pyproject.toml .
 RUN pip install -e "." --no-build-isolation
 
 # Pre-download HuggingFace models so runtime starts in <5s.
-# Layer is cached unless pyproject.toml changes.
+# Layer is cached unless pyproject.toml or config/ changes.
+COPY config/ config/
 RUN python -c "\
 from transformers import AutoTokenizer, AutoModelForSequenceClassification; \
+from config.settings import settings; \
+ml = settings.ml; \
 models = [ \
-    'ProsusAI/finbert', \
-    'yiyanghkust/finbert-tone', \
-    'mrm8488/distilroberta-finetuned-financial-news-sentiment-analysis', \
-    'dslim/bert-base-NER', \
+    (ml.primary_model, ml.primary_revision), \
+    (ml.secondary_model, ml.secondary_revision), \
+    (ml.tertiary_model, ml.tertiary_revision), \
 ]; \
-[AutoTokenizer.from_pretrained(m) for m in models]; \
-[AutoModelForSequenceClassification.from_pretrained(m) for m in models]; \
+[AutoTokenizer.from_pretrained(m, use_fast=False, revision=r) for m, r in models]; \
+[AutoModelForSequenceClassification.from_pretrained(m, revision=r) for m, r in models]; \
+AutoTokenizer.from_pretrained(ml.ner_model); \
+AutoModelForSequenceClassification.from_pretrained(ml.ner_model); \
 print('Models cached')"
 
 # Copy source last (changes most frequently)

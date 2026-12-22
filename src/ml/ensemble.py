@@ -46,6 +46,12 @@ _LABEL_MAPS: dict[str, dict[str, Sentiment]] = {
     },
 }
 
+_REVISIONS: dict[str, str] = {
+    settings.ml.primary_model: settings.ml.primary_revision,
+    settings.ml.secondary_model: settings.ml.secondary_revision,
+    settings.ml.tertiary_model: settings.ml.tertiary_revision,
+}
+
 _IDX_TO_SENTIMENT = [Sentiment.POSITIVE, Sentiment.NEGATIVE, Sentiment.NEUTRAL]
 
 
@@ -54,8 +60,16 @@ class _MCDropoutModel:
 
     def __init__(self, model_name: str) -> None:
         self.name = model_name
-        self.tokenizer = AutoTokenizer.from_pretrained(model_name, use_fast=False)
-        self.model = AutoModelForSequenceClassification.from_pretrained(model_name)
+        revision = _REVISIONS[model_name]
+        self.tokenizer = AutoTokenizer.from_pretrained(
+            model_name,
+            use_fast=False,
+            revision=revision,
+        )
+        self.model = AutoModelForSequenceClassification.from_pretrained(
+            model_name,
+            revision=revision,
+        )
         self.model.to(settings.ml.device)
         self._label_map = _LABEL_MAPS[model_name]
         self._id2label: dict[int, str] = self.model.config.id2label
