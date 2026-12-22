@@ -8,8 +8,11 @@ from __future__ import annotations
 
 from typing import Literal
 
+from dotenv import load_dotenv
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+load_dotenv()  # the nested groups below read only real environment variables
 
 
 class KafkaSettings(BaseSettings):
@@ -121,7 +124,7 @@ class APISettings(BaseSettings):
 
     host: str = "0.0.0.0"
     port: int = 8080
-    secret_key: SecretStr = Field(default=SecretStr("change-me-in-production"))
+    secret_key: SecretStr = Field(default=SecretStr(""))  # the API refuses to start without one
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 60
     rate_limit_per_minute: int = 60

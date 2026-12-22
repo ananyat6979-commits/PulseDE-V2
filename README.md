@@ -103,10 +103,10 @@ PulseDE/
 ### 1. Clone and configure
 
 ```bash
-git clone https://github.com/ananyat6979-commits/PulseDE.git
-cd PulseDE
+git clone https://github.com/ananyat6979-commits/PulseDE-V2.git
+cd PulseDE-V2
 cp .env.example .env
-# Edit .env: set NEWS_API_KEY at minimum
+# Edit .env: set NEWS_API_KEY, and API_SECRET_KEY to the output of: openssl rand -hex 32
 ```
 
 ### 2. Start the full stack
@@ -135,7 +135,7 @@ prefect agent start -q default
 | Service | URL | Credentials |
 |---|---|---|
 | Streamlit dashboard | http://localhost:8501 | — |
-| FastAPI docs | http://localhost:8080/docs | Bearer dev-token |
+| FastAPI docs | http://localhost:8080/docs | Bearer token from `python -m src.serving.auth` |
 | MLflow UI | http://localhost:5000 | — |
 | Grafana | http://localhost:3000 | admin / pulsede |
 | Prefect UI | http://localhost:4200 | — |

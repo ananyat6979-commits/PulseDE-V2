@@ -103,9 +103,9 @@ class RedisCache:
     def is_rate_limited(self, client_id: str, limit: int = 60, window_s: int = 60) -> bool:
         key = _RATE_KEY_TPL.format(client_id=client_id)
         pipe = self._r.pipeline()
+        pipe.set(key, 0, ex=window_s, nx=True)  # the window starts once and is not extended
         pipe.incr(key)
-        pipe.expire(key, window_s)
-        count, _ = pipe.execute()
+        _, count = pipe.execute()
         return int(count) > limit
 
     def get_pubsub(self) -> redis_lib.client.PubSub:
