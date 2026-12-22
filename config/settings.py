@@ -103,6 +103,7 @@ class NewsAPISettings(BaseSettings):
         "https://feeds.bloomberg.com/markets/news.rss",
     ]
     fetch_interval_seconds: int = 300
+    newsapi_daily_requests: int = 100  # the free plan's limit, spread evenly over the day
     max_articles_per_fetch: int = 100
 
 

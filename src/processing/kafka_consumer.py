@@ -1,6 +1,8 @@
 """Kafka consumer — orchestrates the full ML pipeline per batch.
 
-Guarantees: at-least-once (offsets committed only after successful DB write).
+Guarantees: at-least-once (offsets committed only after successful DB write). A failed batch is
+            read again after a pause, never skipped. A message that cannot be parsed goes to the
+            dead letter topic, so it cannot stop the consumer.
 Batching:   polls up to batch_size=16 messages before running inference.
             This amortises model forward-pass overhead across a full batch.
 Shutdown:   SIGTERM/SIGINT → graceful drain → close consumer.
@@ -16,8 +18,9 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
-from confluent_kafka import Consumer, KafkaError, Message
+from confluent_kafka import Consumer, KafkaError, Message, Producer, TopicPartition
 from prometheus_client import Counter, Histogram
+from redis.exceptions import RedisError
 
 from config.settings import settings
 from src.ingestion.schema import RawArticle, SentimentResult
@@ -35,6 +38,9 @@ E2E_LATENCY = Histogram(
     "End-to-end latency kafka→DB",
     buckets=[0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0],
 )
+
+
+_MAX_BACKOFF_S = 60.0
 
 
 class SentimentConsumer:
@@ -56,6 +62,8 @@ class SentimentConsumer:
         self._batch_size = batch_size
         self._poll_timeout = poll_timeout_s
         self._running = False
+        self._failures = 0
+        self._dlq = Producer({"bootstrap.servers": settings.kafka.bootstrap_servers, "acks": "all"})
 
         conf: dict[str, Any] = {
             "bootstrap.servers": settings.kafka.bootstrap_servers,
@@ -75,9 +83,9 @@ class SentimentConsumer:
         logger.info("consumer_started topic=%s", settings.kafka.news_topic)
         try:
             while self._running:
-                batch = self._poll_batch()
-                if batch:
-                    self._process_batch(batch)
+                messages = self._poll_messages()
+                if messages:
+                    self._handle(messages)
         finally:
             self._consumer.close()
             logger.info("consumer_stopped")
@@ -85,29 +93,80 @@ class SentimentConsumer:
     def stop(self) -> None:
         self._running = False
 
-    def _poll_batch(self) -> list[tuple[Message, RawArticle]]:
-        batch: list[tuple[Message, RawArticle]] = []
+    def _poll_messages(self) -> list[Message]:
+        batch: list[Message] = []
         deadline = time.monotonic() + self._poll_timeout
         while len(batch) < self._batch_size and time.monotonic() < deadline:
             msg = self._consumer.poll(timeout=0.05)
             if msg is None:
                 continue
-            if msg.error():
-                if msg.error().code() != KafkaError._PARTITION_EOF:
-                    logger.error("kafka_error %s", msg.error())
+            error = msg.error()
+            if error:
+                if error.code() != KafkaError._PARTITION_EOF:
+                    logger.error("kafka_error %s", error)
                     CONSUMED.labels(status="error").inc()
                 continue
-            try:
-                payload = json.loads(msg.value())
-                batch.append((msg, self._deserialise(payload)))
-                CONSUMED.labels(status="ok").inc()
-            except (json.JSONDecodeError, KeyError) as exc:
-                logger.warning("deserialise_error %s", exc)
-                CONSUMED.labels(status="deserialise_error").inc()
+            batch.append(msg)
         return batch
 
-    def _process_batch(self, batch: list[tuple[Message, RawArticle]]) -> None:
-        msgs, articles = zip(*batch)
+    def _handle(self, messages: list[Message]) -> None:
+        articles: list[RawArticle] = []
+        try:
+            for msg in messages:
+                try:
+                    articles.append(self._deserialise(json.loads(msg.value() or b"")))
+                    CONSUMED.labels(status="ok").inc()
+                except (KeyError, TypeError, ValueError) as exc:
+                    self._send_to_dlq(msg, exc)
+            if articles:
+                self._process_batch(articles)
+        except Exception as exc:
+            self._failures += 1
+            pause = min(2.0**self._failures, _MAX_BACKOFF_S)
+            logger.error("batch_failed %s: reading it again in %.0fs", exc, pause)
+            self._rewind(messages)
+            time.sleep(pause)
+            return
+        self._failures = 0
+        self._consumer.commit(offsets=self._next_offsets(messages), asynchronous=False)
+
+    def _rewind(self, messages: list[Message]) -> None:
+        """Go back to the first message of the batch on every partition it came from."""
+        first: dict[tuple[str, int], int] = {}
+        for topic, partition, offset in map(self._position, messages):
+            first[topic, partition] = min(first.get((topic, partition), offset), offset)
+        for (topic, partition), offset in first.items():
+            self._consumer.seek(TopicPartition(topic, partition, offset))
+
+    @staticmethod
+    def _position(msg: Message) -> tuple[str, int, int]:
+        topic, partition, offset = msg.topic(), msg.partition(), msg.offset()
+        if topic is None or partition is None or offset is None:
+            raise RuntimeError("Kafka returned a message without a position")
+        return topic, partition, offset
+
+    def _next_offsets(self, messages: list[Message]) -> list[TopicPartition]:
+        last: dict[tuple[str, int], int] = {}
+        for topic, partition, offset in map(self._position, messages):
+            last[topic, partition] = max(last.get((topic, partition), -1), offset)
+        return [TopicPartition(topic, part, offset + 1) for (topic, part), offset in last.items()]
+
+    def _send_to_dlq(self, msg: Message, reason: Exception) -> None:
+        """Store the raw message with the reason. Raises unless the broker confirms it."""
+        errors: list[KafkaError] = []
+        self._dlq.produce(
+            topic=settings.kafka.dead_letter_topic,
+            key=msg.key(),
+            value=msg.value(),
+            headers={"reason": f"{type(reason).__name__}: {reason}"[:500]},
+            on_delivery=lambda err, _msg: errors.append(err) if err else None,
+        )
+        if self._dlq.flush(10) or errors:
+            raise RuntimeError(f"dead letter delivery failed: {errors or 'timed out'}")
+        logger.warning("dead_letter offset=%d reason=%s", msg.offset(), reason)
+        CONSUMED.labels(status="dead_letter").inc()
+
+    def _process_batch(self, articles: list[RawArticle]) -> None:
         texts = [(a.headline, a.body) for a in articles]
         headlines = [a.headline for a in articles]
 
@@ -145,16 +204,12 @@ class SentimentConsumer:
                 )
             )
 
+        self._db.write_batch(results)
+        PROCESSED.inc(len(results))
         try:
-            self._db.write_batch(results)
             self._cache.cache_results(results)
-            PROCESSED.inc(len(results))
-        except Exception as exc:
-            logger.error("db_write_failed %s — will not commit offsets", exc)
-            return  # retry on next consumer restart
-
-        for msg in msgs:
-            self._consumer.commit(message=msg, asynchronous=False)
+        except RedisError as exc:  # the rows are stored; the cache fills again with the next batch
+            logger.warning("cache_write_failed %s", exc)
 
         logger.info(
             "batch_done count=%d elapsed=%.2fs arts/s=%.1f",
@@ -165,6 +220,9 @@ class SentimentConsumer:
 
     @staticmethod
     def _deserialise(p: dict[str, Any]) -> RawArticle:
+        for name in ("source", "headline", "url"):
+            if not isinstance(p[name], str):
+                raise TypeError(f"{name} must be text")
         return RawArticle(
             source=p["source"],
             headline=p["headline"],

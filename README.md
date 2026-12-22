@@ -239,7 +239,7 @@ streamlit run src/dashboard/streamlit_lite.py
 
 | Component | Production | Lite mode |
 |---|---|---|
-| Message queue | Kafka (exactly-once, durable) | Direct function call |
+| Message queue | Kafka (at-least-once, duplicates removed on write) | Direct function call |
 | Persistence | TimescaleDB hypertable | SQLite |
 | Cache | Redis sorted set + pub/sub | In-memory dict |
 | Deduplication | SimHash + Redis 24h window | In-memory hash set |

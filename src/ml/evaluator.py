@@ -112,7 +112,8 @@ def evaluate(
     weighted_f1 = float(f1_score(y_true, y_pred, average="weighted", zero_division=0))
     mcc = float(matthews_corrcoef(y_true, y_pred))
     kappa = (
-        None if (y_true == y_true[0]).all() and (y_pred == y_true[0]).all()
+        None
+        if (y_true == y_true[0]).all() and (y_pred == y_true[0]).all()
         else round(float(cohen_kappa_score(y_true, y_pred)), 6)
     )
     accuracy = float((y_true == y_pred).mean())

@@ -46,7 +46,6 @@ dependencies = [
     "plotly>=5.22",
     "python-dotenv>=1.0",
     "structlog>=24.2",
-    "tenacity>=8.3",
     "simhash>=2.1",
     "rich>=13.7",
     "websocket-client>=1.8",

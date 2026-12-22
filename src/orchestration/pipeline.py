@@ -43,14 +43,17 @@ def fetch_and_publish_task() -> int:
     log = get_run_logger()
     with NewsFetcher() as fetcher:
         articles = fetcher.fetch_all()
-    log.info(f"Fetched {len(articles)} unique articles")
-
-    if articles:
+        log.info(f"Fetched {len(articles)} unique articles")
+        if not articles:
+            return 0
         with ArticleProducer() as producer:
-            producer.publish_batch(articles)
-        log.info(f"Published {len(articles)} articles to Kafka")
+            delivered = producer.publish_batch(articles)
+        fetcher.mark_seen(delivered)
 
-    return len(articles)
+    log.info(f"Published {len(delivered)} of {len(articles)} articles to Kafka")
+    if not delivered:
+        raise RuntimeError("Kafka confirmed none of the articles")
+    return len(delivered)
 
 
 @task(
