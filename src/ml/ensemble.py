@@ -113,7 +113,7 @@ class SentimentEnsemble:
         per_model_probs: list[np.ndarray] = []
         model_preds_per_text: list[list[ModelPrediction]] = [[] for _ in texts]
 
-        for i, model in enumerate(self._models):
+        for model in self._models:
             t0 = time.perf_counter()
             preds = model.predict(texts, enable_dropout=False)
             latency_ms = (time.perf_counter() - t0) * 1000 / len(texts)
@@ -215,10 +215,12 @@ class SentimentEnsemble:
 
         mean_probs = np.stack(mc_samples, axis=0).mean(axis=0)
         # Normalise entropy to [0,1] by dividing by ln(3)
-        return entr(mean_probs).sum(axis=1) / np.log(3)
+        entropy: np.ndarray = entr(mean_probs).sum(axis=1) / np.log(3)
+        return entropy
 
     @staticmethod
     def _softmax(logits: np.ndarray) -> np.ndarray:
         shifted = logits - logits.max(axis=1, keepdims=True)
         exp = np.exp(shifted)
-        return exp / exp.sum(axis=1, keepdims=True)
+        normalised: np.ndarray = exp / exp.sum(axis=1, keepdims=True)
+        return normalised

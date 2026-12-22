@@ -56,7 +56,7 @@ class RedisCache:
 
     def get_latest(self, n: int = 100) -> list[dict[str, Any]]:
         raw = self._r.zrevrange(_LATEST_KEY, 0, n - 1)
-        return [json.loads(v) for v in raw]
+        return [json.loads(str(v)) for v in raw]
 
     def get_ticker_summary(self, ticker: str) -> dict[str, Any] | None:
         key = _TICKER_KEY_TPL.format(ticker=ticker)

@@ -67,7 +67,7 @@ def _probabilities(rows: list[dict[str, Any]]) -> np.ndarray:
     retry_delay_seconds=60,
     tags=["monitoring"],
 )
-def check_drift_task(lookback_hours: int = 1, reference_hours: int = 24) -> dict:
+def check_drift_task(lookback_hours: int = 1, reference_hours: int = 24) -> dict[str, Any]:
     log = get_run_logger()
     db = TimescaleWriter()
     detector = DriftDetector()

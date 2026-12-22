@@ -13,12 +13,14 @@ Extracted per-article:
 from __future__ import annotations
 
 import re
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from transformers import pipeline as hf_pipeline
 
 from config.settings import settings
 from src.ingestion.schema import EntityMention, MarketImpact
+
+_load_pipeline: Any = hf_pipeline  # its overloads do not accept a plain task name
 
 _HEDGE_WORDS = frozenset(
     [
@@ -186,9 +188,9 @@ class FinancialFeatureExtractor:
     def extract_batch(self, texts: list[tuple[str, str]]) -> list[FeatureVector]:
         return [self.extract(h, b) for h, b in texts]
 
-    def _get_ner(self) -> object:
+    def _get_ner(self) -> Any:
         if self._ner is None:
-            self._ner = hf_pipeline(
+            self._ner = _load_pipeline(
                 "ner",
                 model=settings.ml.ner_model,
                 aggregation_strategy="simple",
@@ -196,9 +198,9 @@ class FinancialFeatureExtractor:
             )
         return self._ner
 
-    def _get_zsc(self) -> object:
+    def _get_zsc(self) -> Any:
         if self._zsc is None:
-            self._zsc = hf_pipeline(
+            self._zsc = _load_pipeline(
                 "zero-shot-classification",
                 model="facebook/bart-large-mnli",
                 device=settings.ml.device,
@@ -209,7 +211,7 @@ class FinancialFeatureExtractor:
         if not text:
             return []
         try:
-            raw = self._get_ner()(text)  # type: ignore[operator]
+            raw = self._get_ner()(text)
             return [
                 EntityMention(
                     text=e["word"],
@@ -257,7 +259,7 @@ class FinancialFeatureExtractor:
             return MarketImpact.MEDIUM
         try:
             zsc = self._get_zsc()
-            result = zsc(  # type: ignore[operator]
+            result = zsc(
                 headline,
                 candidate_labels=[
                     "high market impact",

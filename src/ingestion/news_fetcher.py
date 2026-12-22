@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import time
+from calendar import timegm
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -202,7 +203,9 @@ class NewsFetcher:
                 source_name = feed.feed.get("title", feed_url)
                 for entry in feed.entries[:20]:
                     pub = entry.get("published_parsed") or entry.get("updated_parsed")
-                    published_at = datetime(*pub[:6], tzinfo=UTC) if pub else datetime.now(UTC)
+                    published_at = (
+                        datetime.fromtimestamp(timegm(pub), UTC) if pub else datetime.now(UTC)
+                    )
                     headline = (entry.get("title") or "").strip()
                     if not headline:
                         continue

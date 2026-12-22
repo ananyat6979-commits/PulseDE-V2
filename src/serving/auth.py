@@ -20,7 +20,7 @@ class InsecureKeyError(RuntimeError):
 
 
 def signing_key() -> str:
-    """The configured key. Refuses a missing, short or published one, since anyone could forge tokens."""
+    """The configured key, unless it is missing, short or published and so easy to forge with."""
     key = settings.api.secret_key.get_secret_value()
     if len(key) < _MIN_KEY_LENGTH or key.startswith("change-me"):
         raise InsecureKeyError(

@@ -230,7 +230,7 @@ with r1c1:
             template="plotly_white",
             labels={"article_count": "Articles", "bucket": "", "ensemble_sentiment": "Sentiment"},
         )
-        fig.update_layout(height=320, margin=dict(l=0, r=0, t=10, b=0))
+        fig.update_layout(height=320, margin={"l": 0, "r": 0, "t": 10, "b": 0})
         st.plotly_chart(fig, use_container_width=True)
     else:
         st.info("Hourly rollup accumulating — check back in ~1 hour.")
@@ -249,7 +249,7 @@ with r1c2:
             hole=0.55,
             template="plotly_white",
         )
-        fig.update_layout(height=320, margin=dict(l=0, r=0, t=10, b=0))
+        fig.update_layout(height=320, margin={"l": 0, "r": 0, "t": 10, "b": 0})
         st.plotly_chart(fig, use_container_width=True)
 
 # ── Row 2: violin + scatter ────────────────────────────────────────────────────
@@ -268,7 +268,7 @@ with r2c1:
         template="plotly_white",
         labels={"ensemble_confidence": "Confidence", "ensemble_sentiment": "Sentiment"},
     )
-    fig.update_layout(height=300, margin=dict(l=0, r=0, t=10, b=0), showlegend=False)
+    fig.update_layout(height=300, margin={"l": 0, "r": 0, "t": 10, "b": 0}, showlegend=False)
     st.plotly_chart(fig, use_container_width=True)
 
 with r2c2:
@@ -289,7 +289,7 @@ with r2c2:
                 "ensemble_uncertainty": "Uncertainty (MC dropout entropy)",
             },
         )
-        fig.update_layout(height=300, margin=dict(l=0, r=0, t=10, b=0))
+        fig.update_layout(height=300, margin={"l": 0, "r": 0, "t": 10, "b": 0})
         st.plotly_chart(fig, use_container_width=True)
     else:
         st.info("Uncertainty data not available.")
@@ -312,10 +312,10 @@ if "tickers" in df.columns and n:
             pivot,
             color_continuous_scale="RdYlGn",
             aspect="auto",
-            labels=dict(x="Sentiment", y="Ticker", color="Count"),
+            labels={"x": "Sentiment", "y": "Ticker", "color": "Count"},
             template="plotly_white",
         )
-        fig.update_layout(height=420, margin=dict(l=0, r=0, t=10, b=0))
+        fig.update_layout(height=420, margin={"l": 0, "r": 0, "t": 10, "b": 0})
         st.plotly_chart(fig, use_container_width=True)
     else:
         st.info("No ticker data in this window.")
