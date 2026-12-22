@@ -15,7 +15,6 @@ COLOURS = {
     "light": {"positive": "#1d4fa3", "negative": "#c23b12", "neutral": "#66756b"},
     "dark": {"positive": "#5b93e8", "negative": "#e06a3c", "neutral": "#93a599"},
 }
-SYMBOLS = {"positive": "triangle-up", "negative": "triangle-down", "neutral": "circle"}
 
 _STYLE = """
 <style>
@@ -200,32 +199,6 @@ def hourly_chart(rollup: pd.DataFrame, mode: str) -> go.Figure:
 
 def ticker_chart(counts: pd.DataFrame, mode: str) -> go.Figure:
     return _finish(_two_sided(counts, mode, sideways=True), 110 + 26 * len(counts))
-
-
-def doubt_chart(df: pd.DataFrame, mode: str) -> go.Figure:
-    """One mark per headline: the ensemble's confidence against the dropout uncertainty."""
-    fig = go.Figure()
-    for reading in READINGS:
-        rows = df[df["ensemble_sentiment"] == reading]
-        if rows.empty:
-            continue
-        fig.add_scatter(
-            x=rows["ensemble_confidence"],
-            y=rows["ensemble_uncertainty"],
-            mode="markers",
-            name=reading,
-            text=rows["headline"].map(lambda h: escape(str(h))),
-            marker={
-                "color": COLOURS[mode][reading],
-                "symbol": SYMBOLS[reading],
-                "size": 10,
-                "opacity": 0.8,
-            },
-            hovertemplate="%{text}<br>confidence %{x:.0%}, uncertainty %{y:.2f}<extra></extra>",
-        )
-    fig.update_xaxes(title="Confidence", tickformat=".0%")
-    fig.update_yaxes(title="Uncertainty", rangemode="tozero")
-    return _finish(fig, 340)
 
 
 TABLE_COLUMNS = {

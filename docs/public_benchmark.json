@@ -1,0 +1,111 @@
+{
+  "dataset": "zeroshot/twitter-financial-news-sentiment",
+  "revision": "ccbe24de388e287beb92dd393a335c376b350ac3",
+  "labels": {
+    "positive": 475,
+    "negative": 347,
+    "neutral": 1566
+  },
+  "scores": {
+    "always neutral": {
+      "accuracy": 0.656,
+      "macro_f1": 0.264,
+      "mcc": 0.0,
+      "ece": 0.344,
+      "brier": 0.229
+    },
+    "ProsusAI/finbert": {
+      "accuracy": 0.725,
+      "macro_f1": 0.668,
+      "mcc": 0.505,
+      "ece": 0.104,
+      "brier": 0.135
+    },
+    "yiyanghkust/finbert-tone": {
+      "accuracy": 0.748,
+      "macro_f1": 0.661,
+      "mcc": 0.484,
+      "ece": 0.223,
+      "brier": 0.156
+    },
+    "mrm8488/distilroberta-finetuned-financial-news-sentiment-analysis": {
+      "accuracy": 0.75,
+      "macro_f1": 0.706,
+      "mcc": 0.563,
+      "ece": 0.225,
+      "brier": 0.154
+    },
+    "ensemble": {
+      "accuracy": 0.778,
+      "macro_f1": 0.724,
+      "mcc": 0.583,
+      "ece": 0.044,
+      "brier": 0.107
+    },
+    "ensemble, fitted temperature": {
+      "accuracy": 0.778,
+      "macro_f1": 0.724,
+      "mcc": 0.583,
+      "ece": 0.029,
+      "brier": 0.107
+    }
+  },
+  "fitted_temperature": 1.277,
+  "fitted_weights": [
+    0.48,
+    0.3,
+    0.22
+  ],
+  "ensemble_minus_best_single_model": {
+    "model": "mrm8488/distilroberta-finetuned-financial-news-sentiment-analysis",
+    "accuracy": {
+      "value": 0.028,
+      "low": 0.015,
+      "high": 0.041
+    },
+    "macro_f1": {
+      "value": 0.018,
+      "low": 0.002,
+      "high": 0.033
+    }
+  },
+  "when_all_three_models_agree": {
+    "share": 0.621,
+    "accuracy": 0.879,
+    "accuracy_otherwise": 0.611
+  },
+  "unsure_mark": {
+    "auroc": 0.739,
+    "limit": 0.665,
+    "marked_share": 0.179,
+    "accuracy_marked": 0.546,
+    "accuracy_rest": 0.828
+  },
+  "marking_the_least_sure_fifth": {
+    "entropy": {
+      "auroc": 0.739,
+      "limit": 0.657,
+      "marked_share": 0.2,
+      "accuracy_marked": 0.542,
+      "accuracy_rest": 0.837
+    },
+    "dropout": {
+      "auroc": 0.669,
+      "limit": 0.705,
+      "marked_share": 0.2,
+      "accuracy_marked": 0.638,
+      "accuracy_rest": 0.813
+    }
+  },
+  "entropy_minus_dropout_auroc": {
+    "value": 0.07,
+    "low": 0.049,
+    "high": 0.09
+  },
+  "dropout_share_above_0.15": 0.996,
+  "milliseconds_per_post": {
+    "three_models": 54.9,
+    "dropout_runs": 343.9,
+    "cpu_threads": 4
+  }
+}
