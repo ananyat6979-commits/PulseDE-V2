@@ -15,9 +15,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python deps first so layer is cached when only source changes
+# Install Python deps first so layer is cached when only source changes.
+# The pip in this base image (24.0) got stuck choosing versions for these requirements; newer pip takes seconds.
+# The services run on the CPU, and torch's CPU build leaves out 3 GB of GPU libraries.
 COPY pyproject.toml .
-RUN pip install -e "." --no-build-isolation
+RUN pip install "pip==26.3.1" \
+    && pip install torch --index-url https://download.pytorch.org/whl/cpu \
+    && pip install -e "." --no-build-isolation
 
 # Pre-download HuggingFace models so runtime starts in <5s.
 # Layer is cached unless pyproject.toml or config/ changes.
