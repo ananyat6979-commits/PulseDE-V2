@@ -27,8 +27,8 @@ def headlines(df: pd.DataFrame, rollup: pd.DataFrame | None = None) -> None:
     if not doubtful.empty:
         st.header("Read these yourself")
         st.write(
-            "The first model was run several times with parts of it switched off at random, "
-            "and its combined answer on these headlines was the most mixed."
+            "The three models together were least decided on these headlines. On 2,388 labelled "
+            "posts, readings marked like this were right 55% of the time and the others 83%."
         )
         st.html(parts.key(now) + parts.listing(doubtful))
 
@@ -58,12 +58,3 @@ def headlines(df: pd.DataFrame, rollup: pd.DataFrame | None = None) -> None:
     if not tickers.empty:
         st.header("Companies and tickers named")
         st.plotly_chart(parts.ticker_chart(tickers, now), width="stretch")
-
-    if "ensemble_uncertainty" in df.columns:
-        st.header("Confidence against uncertainty")
-        st.write(
-            "Each mark is a headline. Confidence comes from all three models together. "
-            "Uncertainty comes from the repeated runs of the first model, so a headline can "
-            "score high on both."
-        )
-        st.plotly_chart(parts.doubt_chart(df, now), width="stretch")

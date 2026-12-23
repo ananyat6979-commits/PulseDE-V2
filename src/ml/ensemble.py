@@ -5,10 +5,10 @@ Models:
   yiyanghkust/finbert-tone   — tone-aware, 30% weight
   mrm8488/distilroberta-...  — speed/diversity, 20% weight
 
-Uncertainty: Monte Carlo Dropout (Gal & Ghahramani, NeurIPS 2016)
+Uncertainty: Entropy of the combined probabilities
 Calibration: Temperature scaling (Guo et al., ICML 2017)
-Ensemble:    Deep ensembles reduce variance by ~25% vs single model
-             (Lakshminarayanan et al., NeurIPS 2017)
+
+BENCHMARKS.md compares the ensemble with each model alone, and the entropy with Monte Carlo Dropout.
 """
 
 from __future__ import annotations
@@ -115,7 +115,7 @@ class SentimentEnsemble:
         logger.info("Ensemble ready — %d models loaded", len(self._models))
 
     def predict(self, texts: list[str]) -> list[dict[str, Any]]:
-        """Full pipeline: ensemble + MC Dropout uncertainty + temperature scaling.
+        """Full pipeline: ensemble + temperature scaling + entropy.
 
         Returns list of dicts:
             sentiment, confidence, uncertainty, is_uncertain,
@@ -162,15 +162,14 @@ class SentimentEnsemble:
         ensemble_logits = np.log(ensemble_probs + 1e-9) / self._temperature
         calibrated = self._softmax(ensemble_logits)
 
-        # MC Dropout uncertainty (predictive entropy)
-        mc_uncertainty = self._mc_dropout_uncertainty(texts)
+        uncertainties = self._entropy(calibrated)
 
         results = []
         for i in range(len(texts)):
             probs = calibrated[i]
             argmax = int(probs.argmax())
             confidence = float(probs[argmax])
-            uncertainty = float(mc_uncertainty[i])
+            uncertainty = float(uncertainties[i])
             results.append(
                 {
                     "sentiment": _IDX_TO_SENTIMENT[argmax],
@@ -190,11 +189,10 @@ class SentimentEnsemble:
         logits: np.ndarray,
         labels: np.ndarray,
         n_epochs: int = 50,
-        lr: float = 0.01,
     ) -> float:
         """Learn scalar T via NLL minimisation on a calibration set (LBFGS)."""
         T = torch.nn.Parameter(torch.ones(1))
-        optimiser = torch.optim.LBFGS([T], lr=lr, max_iter=n_epochs)
+        optimiser = torch.optim.LBFGS([T], max_iter=n_epochs, line_search_fn="strong_wolfe")
         logits_t = torch.from_numpy(logits).float()
         labels_t = torch.from_numpy(labels).long()
 
@@ -210,7 +208,7 @@ class SentimentEnsemble:
         return self._temperature
 
     def _mc_dropout_uncertainty(self, texts: list[str]) -> np.ndarray:
-        """T stochastic passes on primary model → predictive entropy ∈ [0, 1]."""
+        """T stochastic passes on primary model → predictive entropy ∈ [0, 1]. Benchmark only."""
         T = settings.ml.mc_dropout_passes
         mc_samples: list[np.ndarray] = []
         primary = self._models[0]
@@ -227,9 +225,12 @@ class SentimentEnsemble:
                 )
             )
 
-        mean_probs = np.stack(mc_samples, axis=0).mean(axis=0)
+        return self._entropy(np.stack(mc_samples, axis=0).mean(axis=0))
+
+    @staticmethod
+    def _entropy(probs: np.ndarray) -> np.ndarray:
         # Normalise entropy to [0,1] by dividing by ln(3)
-        entropy: np.ndarray = entr(mean_probs).sum(axis=1) / np.log(3)
+        entropy: np.ndarray = entr(probs).sum(axis=1) / np.log(3)
         return entropy
 
     @staticmethod

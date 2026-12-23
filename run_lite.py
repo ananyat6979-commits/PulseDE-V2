@@ -2,7 +2,6 @@
 PulseDE Lite Mode — zero infrastructure required.
 Fixes:
   - Demo articles get unique URLs per run so SQLite accumulates rows
-  - MC Dropout T=5 for stable uncertainty estimates across runs
   - Network fallback uses requests (more reliable on Windows than httpx)
   - NER and MNLI mocked (no 2 GB download)
   - Redis gracefully optional
@@ -14,8 +13,6 @@ from unittest.mock import MagicMock
 
 # ── Environment ───────────────────────────────────────────────────────────────
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
-os.environ.setdefault("ML_MC_DROPOUT_PASSES", "5")
-os.environ.setdefault("ML_UNCERTAINTY_THRESHOLD", "0.55")  # picked by hand on demo headlines
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -29,6 +26,7 @@ os.environ["MLFLOW_TRACKING_URI"] = "sqlite:///mlflow_lite.db"
 sys.path.insert(0, ".")
 logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s")
 
+from config.settings import settings
 from src.ml.ensemble import SentimentEnsemble
 from src.ml.feature_engineering import FinancialFeatureExtractor
 from src.monitoring.drift_detector import DriftDetector
@@ -308,9 +306,9 @@ def main():
     avg_unc  = np.mean([r["ensemble_uncertainty"] for r in all_rows])
     n_uncertain = sum(1 for r in all_rows if r["is_uncertain"])
     print(f"\n    Avg confidence:    {avg_conf:.4f}")
-    print(f"    Avg uncertainty:   {avg_unc:.4f}  (MC Dropout T={os.environ['ML_MC_DROPOUT_PASSES']})")
+    print(f"    Avg uncertainty:   {avg_unc:.4f}")
     print(f"    Uncertain flags:   {n_uncertain} / {total_in_db}"
-          f"  (threshold={os.environ['ML_UNCERTAINTY_THRESHOLD']})")
+          f"  (threshold={settings.ml.uncertainty_threshold})")
 
     # ── Drift (needs ≥20 rows across runs) ────────────────────────────────────
     if total_in_db >= 20:

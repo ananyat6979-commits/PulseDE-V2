@@ -4,7 +4,7 @@ Features:
   WebSocket background thread → live article feed via Redis pub/sub
   One listing of headlines, each with its negative and positive share side by side
   The headlines marked unsure, listed first
-  Plotly: positive and negative counts by hour and by ticker, confidence against uncertainty
+  Plotly: positive and negative counts by hour and by ticker
   Sidebar: time window, confidence filter, sentiment filter, impact filter, ticker lookup
   30-second auto-refresh
 """

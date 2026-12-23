@@ -79,8 +79,8 @@ class MLSettings(BaseSettings):
     batch_size: int = 16
     max_length: int = 512
     weights: list[float] = [0.5, 0.3, 0.2]
-    mc_dropout_passes: int = 10
-    uncertainty_threshold: float = 0.15
+    mc_dropout_passes: int = 10  # only for src.ml.public_benchmark
+    uncertainty_threshold: float = 0.665  # marks about a fifth of labelled posts, see BENCHMARKS.md
     temperature: float = 1.0
 
     @field_validator("weights")

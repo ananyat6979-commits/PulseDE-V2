@@ -1,7 +1,49 @@
 # PulseDE v2.0: What Has Been Measured
 
-> Recorded on 8 May 2026 on a Windows laptop, CPU only, Python 3.11, in lite mode (SQLite, no Docker).
-> 15 hand-written demo headlines. This describes one machine. It is not a benchmark.
+## Accuracy on labelled posts
+
+> Recorded on 22 December 2026, CPU only, Python 3.11. 2,388 posts from the validation part of
+> [Twitter Financial News](https://huggingface.co/datasets/zeroshot/twitter-financial-news-sentiment) (MIT licence).
+
+Two of the three models were fine-tuned on Financial PhraseBank, the usual test set for this task, so a score on it
+would flatter them. Their model cards name no training on the posts used here.
+
+| Reader | Accuracy | Macro F1 | MCC | Calibration error (ECE) | Brier score |
+|---|---|---|---|---|---|
+| Always neutral | 65.6% | 0.264 | 0.000 |  | 0.229 |
+| `ProsusAI/finbert` | 72.5% | 0.668 | 0.505 | 0.104 | 0.135 |
+| `yiyanghkust/finbert-tone` | 74.8% | 0.661 | 0.484 | 0.223 | 0.156 |
+| `mrm8488/distilroberta-…` | 75.0% | 0.706 | 0.563 | 0.225 | 0.154 |
+| **The three combined** | 77.8% | 0.724 | 0.583 | 0.044 | 0.107 |
+| The three combined, temperature 1.28 | 77.8% | 0.724 | 0.583 | 0.029 | 0.107 |
+
+- The ensemble is 2.8 points more accurate than the best single model (95% bootstrap interval 1.5 to 4.1) and its
+  macro F1 is 0.018 higher (0.002 to 0.033).
+- All three models agree on 62% of the posts. The reading is right 88% of the time there and 61% of the time elsewhere.
+- Fitting the weights on 1,000 posts from the training part gives 48%, 30% and 22%, close to the 50%, 30% and 20%
+  picked by hand. The temperature in the last row was fitted on the same 1,000 posts.
+
+## The unsure mark
+
+The mark should point at wrong readings. AUROC is the chance that a wrong reading gets a higher uncertainty than a
+right one, so 0.5 is guessing. In this table each method marks the fifth of the posts it is least sure of.
+
+| Uncertainty | AUROC | Right when marked | Right when not | Extra model runs |
+|---|---|---|---|---|
+| Ten dropout runs of the first model, used until December 2026 | 0.669 | 63.8% | 81.3% | 10 |
+| Entropy of the combined probabilities, used now | 0.739 | 54.2% | 83.7% | 0 |
+
+The difference in AUROC is 0.070 (95% interval 0.049 to 0.090). The dropout runs took 344 ms per post and the three
+models together 55 ms, on 4 CPU threads.
+
+The old limit of 0.15 marked 99.6% of the posts. The new one, 0.665, marks the least certain fifth of 1,000 training
+posts. On the 2,388 test posts it marks 17.9%. Of those 54.6% are right, and of the rest 82.8%.
+
+## Limits
+
+- The posts are short, and many are a headline with a link. Longer news text may score differently.
+- The labels are the dataset author's and were not checked again.
+- Two thirds of the posts are neutral, so compare every accuracy with the first row.
 
 ## Withdrawn figures
 
@@ -17,7 +59,10 @@ and drift results. They are withdrawn:
 
 `run_lite.py` now times every headline and prints only measured values.
 
-## Measured
+## Speed of the lite mode
+
+> Recorded on 8 May 2026 on a Windows laptop, CPU only, Python 3.11 (SQLite, no Docker), with 15 hand-written demo
+> headlines. This describes one machine and includes the dropout runs that the project no longer makes.
 
 | What | Value | Conditions |
 |---|---|---|
@@ -27,12 +72,8 @@ and drift results. They are withdrawn:
 | Throughput | 0.3 articles/s | same run |
 | Throughput with fewer dropout passes | 0.3 to 1.8 articles/s | T=3 and T=5, varied between runs |
 | Average ensemble confidence | 0.897 | 15 articles |
-| Average uncertainty, T=10 | 0.524 | all 15 above the 0.15 threshold |
-| Average uncertainty, T=5 | 0.479 | 13 of 45 above a 0.55 threshold |
 
-The 0.15 threshold flags everything on this sample and 0.55 was picked by hand, so neither is calibrated.
-
-## Sentiment examples with confidence (model output, T=10)
+## Sentiment examples with confidence (the same run, uncertainty from ten dropout runs)
 
 | Headline | Predicted | Confidence | Uncertainty |
 |---|---|---|---|
@@ -51,15 +92,14 @@ The 0.15 threshold flags everything on this sample and 0.55 was picked by hand, 
 
 ## Not measured yet
 
-1. Accuracy, macro F1 and calibration on a public labelled set such as Financial PhraseBank, with the three
-   models checked for having been trained on it.
-2. Whether the three-model ensemble beats the best single model.
-3. Latency from Kafka to the database on the full stack.
-4. GPU throughput.
-5. Drift on data whose distribution really changes.
+1. Accuracy on whole news articles.
+2. Latency from Kafka to the database on the full stack.
+3. GPU throughput.
+4. Drift on data whose distribution really changes.
 
 ## Reproduce
 
 ```bash
-ML_MC_DROPOUT_PASSES=10 python run_lite.py
+python -m src.ml.public_benchmark   # labelled posts, about 20 minutes on 4 CPU threads
+python run_lite.py                  # demo headlines
 ```

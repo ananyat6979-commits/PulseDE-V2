@@ -1,6 +1,6 @@
 # PulseDE v2.0: Real-Time Financial Sentiment Intelligence
 
-> **Three-model FinBERT ensemble · MC Dropout uncertainty · Temperature scaling · TimescaleDB hypertables · Kafka · FastAPI WebSocket · Prefect · Drift detection · MLflow · Streamlit**
+> **Three-model FinBERT ensemble · Temperature scaling · TimescaleDB hypertables · Kafka · FastAPI WebSocket · Prefect · Drift detection · MLflow · Streamlit**
 
 [![CI](https://github.com/ananyat6979-commits/PulseDE-V2/actions/workflows/ci.yml/badge.svg)](https://github.com/ananyat6979-commits/PulseDE-V2/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue)](https://www.python.org)
@@ -12,7 +12,7 @@
 
 PulseDE is a financial-news sentiment prototype. The full-stack implementation includes ingestion, a three-model FinBERT ensemble, uncertainty estimation, TimescaleDB persistence, a Streamlit dashboard, and a FastAPI/WebSocket API. Lite mode uses SQLite for a smaller local setup.
 
-The existing evaluation covers a small batch with simulated labels. See [benchmark scope and results](BENCHMARKS.md) and [CI status](https://github.com/ananyat6979-commits/PulseDE-V2/actions). End-to-end delivery guarantees and calibration on independent labels require separate validation.
+On 2,388 labelled posts that none of its models was trained on, the ensemble reads 77.8% correctly. The best single model reads 75.0%, and always answering neutral gives 65.6%. [BENCHMARKS.md](BENCHMARKS.md) has the method and its limits. The path from Kafka to the database has not been measured under load.
 
 ---
 
@@ -34,8 +34,9 @@ PulseDE/
 │   │   ├── news_fetcher.py           # Multi-source + SimHash dedup + Redis 24h window
 │   │   └── kafka_producer.py         # acks=all · idempotent · DLQ · Prometheus metrics
 │   ├── ml/
-│   │   ├── ensemble.py               # 3-model FinBERT + MC Dropout + temperature scaling
+│   │   ├── ensemble.py               # 3-model FinBERT + temperature scaling + unsure mark
 │   │   ├── feature_engineering.py    # NER · tickers · sectors · hedge · negation · FLS · ZSC
+│   │   ├── public_benchmark.py       # Scores the ensemble on a public labelled set
 │   │   └── evaluator.py              # ECE · Brier · PR-AUC · MCC · Kappa · reliability diagram
 │   ├── storage/
 │   │   ├── timescale_writer.py       # Hypertable · continuous agg · bulk insert · queries
@@ -65,17 +66,17 @@ PulseDE/
 
 ## Why this model stack?
 
-| Model | Weight | Reason |
+| Model | Weight | What it is |
 |---|---|---|
-| `ProsusAI/finbert` | **50%** | Fine-tuned on 10K+ financial news + SEC filings. Best single-model F1 on Financial PhraseBank (Malo et al., 2014). |
-| `yiyanghkust/finbert-tone` | **30%** | Fine-tuned on analyst tone data. Captures bullish/bearish language that the primary model misses. |
-| `mrm8488/distilroberta-finetuned-financial-news-sentiment-analysis` | **20%** | 40% smaller, faster, higher pairwise disagreement which increases ensemble diversity and reduces variance. |
+| `ProsusAI/finbert` | 50% | BERT trained further on financial text, then fine-tuned on Financial PhraseBank |
+| `yiyanghkust/finbert-tone` | 30% | A second FinBERT, fine-tuned on 10,000 labelled sentences from analyst reports |
+| `mrm8488/distilroberta-finetuned-financial-news-sentiment-analysis` | 20% | A smaller and faster RoBERTa, fine-tuned on Financial PhraseBank |
 
-**Why ensemble over single model**: Deep Ensembles (Lakshminarayanan et al., NeurIPS 2017) consistently reduce variance by 20–30% and produce better-calibrated probability estimates than any single model. The weighted average over soft probabilities preserves calibration; majority vote over hard labels discards probability information.
+**Why three models.** Together they are 2.8 points more accurate than the best one alone (95% interval 1.5 to 4.1). Their combined probabilities are also closer to the truth: the calibration error is 0.044, while the single models are between 0.104 and 0.225. The weights were picked by hand. Fitting them on 1,000 other labelled posts gives 48%, 30% and 22%, so they stayed.
 
-**Why MC Dropout**: Monte Carlo Dropout (Gal & Ghahramani, ICML 2016) approximates Bayesian inference at near-zero inference cost: T=10 stochastic forward passes with dropout active, measure predictive entropy. A high-entropy prediction signals that the model is uncertain, crucial for any downstream system (HFT, risk scoring) where acting on a wrong-but-confident prediction is worse than abstaining.
+**Why the unsure mark uses the combined answer.** The first version ran the first model ten more times with dropout (Gal & Ghahramani, 2016) and marked mixed results. That took about five times as long as the three models together, and it found wrong readings less well than the entropy of their combined probabilities (AUROC 0.67 against 0.74). Its limit of 0.15 also marked 99.6% of the posts. The mark now covers 18% of them. Marked readings are right 55% of the time and the others 83%.
 
-**Why temperature scaling**: The implementation can fit a single temperature on held-out labels via LBFGS. Calibration on independently labelled data remains to be measured.
+**Why temperature scaling.** One number, fitted on labelled text, softens probabilities that are too sure of themselves. On 1,000 labelled posts it comes out at 1.28, which moves the calibration error on the others from 0.044 to 0.029. The default stays at 1, because posts are not the news articles this pipeline reads.
 
 ---
 
@@ -169,7 +170,7 @@ from src.ml.ensemble import SentimentEnsemble
 import numpy as np
 
 ensemble = SentimentEnsemble()
-logits = np.load("calibration_logits.npy")   # (N, 3) raw model logits
+logits = np.load("calibration_logits.npy")   # (N, 3) log of the ensemble's probabilities
 labels = np.load("calibration_labels.npy")   # (N,) int class labels
 T = ensemble.calibrate_temperature(logits, labels)
 # Update ML_TEMPERATURE=T in .env and restart the consumer
@@ -205,8 +206,8 @@ Alerts surface in three places:
 
 | Decision | Choice | Rejected | Rationale |
 |---|---|---|---|
-| Sentiment model | 3-model ensemble | Single FinBERT, VADER, TextBlob | Ensemble reduces variance 20–30%. Domain fine-tuning essential: VADER F1 on FPB is 0.64 vs FinBERT's 0.88. |
-| Uncertainty | MC Dropout (T=10) | Conformal prediction, dropout-free ensemble | Zero architecture changes; well-studied approximation; < 10× inference overhead. |
+| Sentiment model | 3-model ensemble | Single FinBERT, VADER, TextBlob | 2.8 points more accurate than the best single model on 2,388 labelled posts (95% interval 1.5 to 4.1). VADER and TextBlob were not tested. |
+| Uncertainty | Entropy of the combined probabilities | MC Dropout (T=10), conformal prediction | Finds wrong readings better than ten dropout runs did, and needs no extra run. Conformal prediction was not tested. |
 | Calibration | Temperature scaling | Platt scaling, isotonic regression | Single parameter; provably doesn't degrade accuracy; no overfitting risk on small calibration set. |
 | Deduplication | SimHash + Redis | Bloom filter, DB UNIQUE constraint | Catches reworded duplicates (Hamming < 4) that exact-hash misses. Redis TTL gives automatic window expiry. |
 | Stream broker | Kafka 3.7 (KRaft) | RabbitMQ, Pulsar, Redis Streams | Best throughput for ordered, durable, exactly-once financial event streams. KRaft removes ZooKeeper dependency. |
@@ -246,8 +247,6 @@ streamlit run src/dashboard/streamlit_lite.py
 | Cache | Redis sorted set + pub/sub | In-memory dict |
 | Deduplication | SimHash + Redis 24h window | In-memory hash set |
 | Orchestration | Prefect 2 flows with retry | Direct python call |
-| MC Dropout passes | T=10 (GPU-calibrated) | T=3 (CPU-calibrated) |
-| Uncertainty threshold | 0.15 | 0.55 |
 | NER model | dslim/bert-base-NER (live) | Mocked (keyword fallback) |
 | Market impact | MNLI zero-shot (live) | Mocked (keyword only) |
 
@@ -257,12 +256,21 @@ The ML ensemble architecture, evaluation metrics, feature engineering logic, dri
 
 ## What has been measured
 
-One lite-mode run on a CPU laptop with 15 demo headlines took 46.74 s, about 3.1 s per article, with T=10 dropout
-passes and three models. Loading cached weights took 12.5 s.
+2,388 posts from the validation part of [Twitter Financial News](https://huggingface.co/datasets/zeroshot/twitter-financial-news-sentiment), scored on 22 December 2026:
 
-There is no accuracy, F1 or calibration result yet, because the project has not been scored on independently
-labelled data. Earlier figures on this page (86.7% accuracy, 149 ms latency) came from partly random inputs and are
-withdrawn. [BENCHMARKS.md](BENCHMARKS.md) explains why and lists what still has to be measured.
+| | Accuracy | Macro F1 | Calibration error |
+|---|---|---|---|
+| Always neutral | 65.6% | 0.264 |  |
+| `ProsusAI/finbert` | 72.5% | 0.668 | 0.104 |
+| `yiyanghkust/finbert-tone` | 74.8% | 0.661 | 0.223 |
+| `mrm8488/distilroberta-…` | 75.0% | 0.706 | 0.225 |
+| **The three combined** | 77.8% | 0.724 | 0.044 |
+
+These are short posts, many of them a headline with a link. Longer news text has not been scored.
+`python -m src.ml.public_benchmark` repeats the run and writes [the result file](docs/public_benchmark.json).
+
+Earlier figures on this page (86.7% accuracy, 149 ms latency) came from partly random inputs and are withdrawn.
+[BENCHMARKS.md](BENCHMARKS.md) explains why and lists what still has to be measured.
 
 ---
 
@@ -270,20 +278,19 @@ withdrawn. [BENCHMARKS.md](BENCHMARKS.md) explains why and lists what still has 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-dark.png">
-  <img src="docs/screenshots/dashboard-light.png" alt="The dashboard listing 15 demo headlines, with four marked unsure at the top and a bar for each headline showing its negative and positive share">
+  <img src="docs/screenshots/dashboard-light.png" alt="The dashboard listing 15 demo headlines, with one marked unsure at the top and a bar for each headline showing its negative and positive share">
 </picture>
 
 A lite-mode run on 22 December 2026 with the 15 headlines written for the demo. Two readings differ from the label
-written beside the headline. The first model of the three was unsure about one of them, the Federal Reserve rate hikes
-read as 92% positive. The other, a possible rate cut read as 72% negative, was not marked.
+written beside the headline. One of them, a possible rate cut read as 72% negative, is marked unsure. The other, the
+Federal Reserve rate hikes read as 92% positive, is not.
 
 Both modes draw the same page. It opens with a count of the readings, then lists the headlines marked unsure so that
 a person can read them first. Every headline has one bar: the negative share runs left from the centre line, the
 positive share runs right, and neutral is the space left over.
 
-The page also counts positive and negative headlines per hour (full mode) and per ticker, and plots confidence against
-uncertainty. Confidence comes from the three models together. Uncertainty is the entropy of repeated dropout runs of
-the first model only. Whether the unsure mark picks out headlines the models get wrong has not been measured.
+The page also counts positive and negative headlines per hour (full mode) and per ticker. A headline is marked unsure
+when the three models' combined probabilities are spread too evenly over the three readings.
 
 ---
 

@@ -37,6 +37,8 @@ from sklearn.metrics import (
     roc_auc_score,
 )
 
+from config.settings import settings
+
 logger = logging.getLogger(__name__)
 CLASS_NAMES = ["positive", "negative", "neutral"]
 
@@ -100,7 +102,7 @@ def evaluate(
         y_pred:           (N,) ensemble hard predictions
         y_proba:          (N, 3) ensemble soft probabilities
         per_model_preds:  list of (N,) per-sub-model predictions
-        uncertainties:    (N,) MC Dropout entropy per sample
+        uncertainties:    (N,) entropy of the combined probabilities per sample
         latencies_ms:     (N,) per-sample inference time
         model_names:      optional labels for sub-models
     """
@@ -149,7 +151,7 @@ def evaluate(
     cm_norm = cm.astype(float) / cm.sum(axis=1, keepdims=True).clip(min=1)
 
     disagreement = _pairwise_disagreement(per_model_preds)
-    uncertain_frac = float((uncertainties > 0.15).mean())
+    uncertain_frac = float((uncertainties > settings.ml.uncertainty_threshold).mean())
 
     return EvaluationReport(
         macro_f1=round(macro_f1, 6),
