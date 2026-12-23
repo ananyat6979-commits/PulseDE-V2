@@ -302,3 +302,10 @@ when the three models' combined probabilities are spread too evenly over the thr
 4. Lakshminarayanan, B. et al. (2017). *Simple and Scalable Predictive Uncertainty Estimation using Deep Ensembles.* NeurIPS 2017.
 5. Malo, P. et al. (2014). *Good Debt or Bad Debt: Detecting Semantic Orientations in Economic Texts.* JASIST 2014. (Financial PhraseBank benchmark dataset)
 6. Devlin, J. et al. (2019). *BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding.* NAACL 2019.
+
+---
+
+## License
+
+Code: MIT, see [LICENSE](LICENSE). The models and the benchmark posts are downloaded from Hugging Face and stay under their own terms.
+The dashboard's font, Libre Franklin, is under the [SIL Open Font License](src/dashboard/static/OFL.txt).
