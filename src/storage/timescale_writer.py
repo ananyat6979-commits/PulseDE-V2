@@ -183,16 +183,24 @@ class TimescaleWriter:
         with self._session() as s:
             return [dict(r) for r in s.execute(sql).mappings()]
 
-    def query_by_ticker(self, ticker: str, hours: int = 24) -> list[dict[str, Any]]:
+    def query_ticker_summary(self, ticker: str, hours: int = 24) -> dict[str, Any] | None:
+        """Every figure covers the same articles: all of the last `hours` hours for the ticker."""
         sql = text(f"""
-            SELECT * FROM sentiment_results
+            SELECT COUNT(*)                                                    AS article_count,
+                   AVG((ensemble_sentiment = 'positive')::int)::float          AS positive_pct,
+                   AVG((ensemble_sentiment = 'negative')::int)::float          AS negative_pct,
+                   AVG((ensemble_sentiment = 'neutral')::int)::float           AS neutral_pct,
+                   AVG(ensemble_confidence)                                    AS avg_confidence,
+                   AVG(ensemble_uncertainty)                                   AS avg_uncertainty
+            FROM sentiment_results
             WHERE :ticker = ANY(tickers)
               AND published_at >= NOW() - INTERVAL '{hours} hours'
-            ORDER BY published_at DESC
-            LIMIT 200
         """)
         with self._session() as s:
-            return [dict(r) for r in s.execute(sql, {"ticker": ticker}).mappings()]
+            row = s.execute(sql, {"ticker": ticker}).mappings().one()
+        if not row["article_count"]:
+            return None
+        return {k: v if k == "article_count" else round(v, 4) for k, v in row.items()}
 
     @contextmanager
     def _session(self) -> Generator[Session, None, None]:

@@ -164,25 +164,16 @@ def get_ticker(
     cache: RedisCache = Depends(get_cache),
     db: TimescaleWriter = Depends(get_db),
 ) -> dict[str, Any]:
-    cached = cache.get_ticker_summary(ticker.upper())
+    ticker = ticker.upper()
+    cached = cache.get_ticker_summary(ticker, hours)
     if cached:
         return {**cached, "source": "cache"}
-    rows = db.query_by_ticker(ticker.upper(), hours=hours)
-    if not rows:
-        raise HTTPException(status_code=404, detail=f"No data for {ticker.upper()}")
-    n = len(rows)
-    pos = sum(1 for r in rows if r["ensemble_sentiment"] == "positive")
-    neg = sum(1 for r in rows if r["ensemble_sentiment"] == "negative")
-    return {
-        "ticker": ticker.upper(),
-        "hours": hours,
-        "article_count": n,
-        "positive_pct": round(pos / n, 4),
-        "negative_pct": round(neg / n, 4),
-        "neutral_pct": round((n - pos - neg) / n, 4),
-        "avg_confidence": round(sum(r["ensemble_confidence"] for r in rows) / n, 4),
-        "source": "db",
-    }
+    summary = db.query_ticker_summary(ticker, hours=hours)
+    if not summary:
+        raise HTTPException(status_code=404, detail=f"No data for {ticker}")
+    summary = {"ticker": ticker, "hours": hours, **summary}
+    cache.cache_ticker_summary(ticker, hours, summary)
+    return {**summary, "source": "db"}
 
 
 @app.get("/v1/sentiment/hourly", tags=["sentiment"])
