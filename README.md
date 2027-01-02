@@ -40,7 +40,7 @@ PulseDE/
 │   │   └── evaluator.py              # ECE · Brier · PR-AUC · MCC · Kappa · reliability diagram
 │   ├── storage/
 │   │   ├── timescale_writer.py       # Hypertable · continuous agg · bulk insert · queries
-│   │   └── redis_cache.py            # Sorted set · pub/sub · ticker aggregates · rate limit
+│   │   └── redis_cache.py            # Sorted set · pub/sub · ticker summaries · rate limit
 │   ├── processing/
 │   │   └── kafka_consumer.py         # Batch consumer → ML → DB → commit (at-least-once)
 │   ├── serving/
@@ -55,7 +55,7 @@ PulseDE/
 │       └── page.py · parts.py        # Shared listing and charts
 ├── tests/
 │   ├── unit/test_ml.py               # 40+ unit tests — no infra deps, fully mocked NER/ZSC
-│   └── integration/                  # Scaffold for DB/Redis/Kafka integration tests
+│   └── integration/                  # Ticker lookup against a real TimescaleDB and Redis
 ├── Dockerfile                        # Multi-stage: base → api / consumer / dashboard
 ├── pyproject.toml                    # deps · ruff · mypy · pytest config (replaces 4 files)
 ├── .env.example                      # All env vars documented, copy to .env

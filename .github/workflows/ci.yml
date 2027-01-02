@@ -98,7 +98,7 @@ jobs:
           KAFKA_BOOTSTRAP_SERVERS: localhost:9092
           MLFLOW_TRACKING_URI: http://localhost:5000
         run: |
-          pytest tests/unit/ \
+          pytest tests/unit/ tests/integration/ \
             --cov=src \
             --cov=config \
             --cov-report=xml \

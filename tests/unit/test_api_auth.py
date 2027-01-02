@@ -101,3 +101,15 @@ def test_the_dashboard_starts_as_a_script() -> None:
         [sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True
     )
     assert result.returncode == 0, result.stderr[-1500:]
+
+
+def test_an_unknown_ticker_is_not_cached(client: TestClient) -> None:
+    cache, db = api._cache, api._db
+    assert isinstance(cache, MagicMock)
+    assert isinstance(db, MagicMock)
+    cache.get_ticker_summary.return_value = None
+    db.query_ticker_summary.return_value = None
+    headers = {"Authorization": f"Bearer {auth.create_access_token('someone')}"}
+    assert client.get("/v1/sentiment/ticker/none", headers=headers).status_code == 404
+    db.query_ticker_summary.assert_called_once_with("NONE", hours=24)
+    cache.cache_ticker_summary.assert_not_called()

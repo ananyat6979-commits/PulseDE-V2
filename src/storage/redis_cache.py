@@ -2,16 +2,16 @@
 
 Responsibilities:
   Cache latest N results as a sorted set scored by published_at timestamp
-  Per-ticker hash aggregates with 5-minute TTL
+  Per-ticker summaries from the database, kept until a new article arrives or for 5 minutes
   Pub/Sub channel for WebSocket real-time push
-  Sliding-window rate limiter for the FastAPI layer
+  Fixed-window rate limiter for the FastAPI layer: one count per client, reset every window,
+  so up to twice the limit can pass in a short time across a reset
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from collections import defaultdict
 from typing import Any
 
 import redis as redis_lib
@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 _LATEST_KEY = "pulsede:latest"
 _TICKER_KEY_TPL = "pulsede:ticker:{ticker}"
+_TICKER_TTL_S = 300
 _RATE_KEY_TPL = "pulsede:rate:{client_id}"
 _PUBSUB_CHANNEL = "pulsede:realtime"
 
@@ -52,53 +53,28 @@ class RedisCache:
         pipe.zremrangebyrank(_LATEST_KEY, 0, -1001)  # keep latest 1000
         pipe.expire(_LATEST_KEY, ttl)
         pipe.execute()
-        self._update_ticker_aggregates(results)
+        self._forget_ticker_summaries(results)
 
     def get_latest(self, n: int = 100) -> list[dict[str, Any]]:
         raw = self._r.zrevrange(_LATEST_KEY, 0, n - 1)
         return [json.loads(str(v)) for v in raw]
 
-    def get_ticker_summary(self, ticker: str) -> dict[str, Any] | None:
+    def get_ticker_summary(self, ticker: str, hours: int) -> dict[str, Any] | None:
+        raw = self._r.hget(_TICKER_KEY_TPL.format(ticker=ticker), str(hours))
+        return json.loads(str(raw)) if raw else None
+
+    def cache_ticker_summary(self, ticker: str, hours: int, summary: dict[str, Any]) -> None:
+        """Keep an answer that the database gave. A new article for the ticker drops it."""
         key = _TICKER_KEY_TPL.format(ticker=ticker)
-        data = self._r.hgetall(key)
-        if not data:
-            return None
-        return {
-            "ticker": ticker,
-            "positive_pct": float(data.get("positive_pct", 0)),
-            "negative_pct": float(data.get("negative_pct", 0)),
-            "neutral_pct": float(data.get("neutral_pct", 0)),
-            "article_count": int(data.get("article_count", 0)),
-            "avg_confidence": float(data.get("avg_confidence", 0)),
-            "avg_uncertainty": float(data.get("avg_uncertainty", 0)),
-        }
-
-    def _update_ticker_aggregates(self, results: list[SentimentResult]) -> None:
-        ticker_data: dict[str, list[SentimentResult]] = defaultdict(list)
-        for r in results:
-            for t in r.tickers:
-                ticker_data[t].append(r)
-
         pipe = self._r.pipeline()
-        for ticker, items in ticker_data.items():
-            key = _TICKER_KEY_TPL.format(ticker=ticker)
-            n = len(items)
-            pos = sum(1 for r in items if r.ensemble_sentiment.value == "positive")
-            neg = sum(1 for r in items if r.ensemble_sentiment.value == "negative")
-            existing = int(self._r.hget(key, "article_count") or 0)
-            pipe.hset(
-                key,
-                mapping={
-                    "positive_pct": round(pos / n, 4),
-                    "negative_pct": round(neg / n, 4),
-                    "neutral_pct": round((n - pos - neg) / n, 4),
-                    "article_count": existing + n,
-                    "avg_confidence": round(sum(r.ensemble_confidence for r in items) / n, 4),
-                    "avg_uncertainty": round(sum(r.ensemble_uncertainty for r in items) / n, 4),
-                },
-            )
-            pipe.expire(key, 300)
+        pipe.hset(key, str(hours), json.dumps(summary))
+        pipe.expire(key, _TICKER_TTL_S)
         pipe.execute()
+
+    def _forget_ticker_summaries(self, results: list[SentimentResult]) -> None:
+        keys = {_TICKER_KEY_TPL.format(ticker=t) for r in results for t in r.tickers}
+        if keys:
+            self._r.delete(*keys)
 
     def is_rate_limited(self, client_id: str, limit: int = 60, window_s: int = 60) -> bool:
         key = _RATE_KEY_TPL.format(client_id=client_id)
